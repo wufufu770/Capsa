@@ -6,7 +6,7 @@ export type { TerminalModes } from "./memory-terminal.js";
 export { MemoryTerminal } from "./memory-terminal.js";
 export type { TaggedPaste } from "./paste.js";
 export { l3PasteTag, readPaste, tagPaste } from "./paste.js";
-export { PiTerminalEngine } from "./pi-engine.js";
+export { openProcessEngine, PiTerminalEngine } from "./pi-engine.js";
 export { TERMINAL_ENGINE_PIN } from "./pin.js";
 export type { TerminalEngine, TerminalEngineStartOptions } from "./types.js";
 export { UnboundTerminalEngine } from "./types.js";

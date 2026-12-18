@@ -19,7 +19,7 @@ import {
 } from "@capsa/gateway";
 import { SecretBroker } from "@capsa/security-kernel";
 import { CAPSA_PRODUCT } from "@capsa/shared-types";
-import { runTerminalWorkspace } from "@capsa/terminal";
+import { runAttachedWorkspace, runTerminalWorkspace } from "@capsa/terminal";
 
 const COMMANDS = ["run", "resume", "undo", "status", "connect"] as const;
 type CommandName = (typeof COMMANDS)[number];
@@ -84,6 +84,9 @@ export async function runCli(argv: readonly string[], io: CliIo = defaultIo): Pr
     return 0;
   }
   if (parsed.command === undefined) {
+    if (io === defaultIo && process.stdin.isTTY === true && process.stdout.isTTY === true) {
+      return runAttachedWorkspace();
+    }
     return runTerminalWorkspace({
       log: (line) => {
         io.stdout(`${line}\n`);

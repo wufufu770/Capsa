@@ -1,9 +1,13 @@
 import type { ControlEvent, ControlPlane } from "@capsa/interactive";
 import { CAPSA_PRODUCT } from "@capsa/shared-types";
 import {
+  guardTerminal,
   MARK,
+  openProcessEngine,
   renderWorkspace,
   resolveTheme,
+  resolveThemeFromProcess,
+  routeWorkspaceKey,
   type SecurityBadge,
   type WorkspaceModel,
 } from "@capsa/terminal-ui";
@@ -37,6 +41,55 @@ export function runTerminalWorkspace(
   io.log(`${MARK} ${CAPSA_PRODUCT.cli}`);
   for (const line of renderWorkspace(model)) io.log(line);
   return 0;
+}
+
+/**
+ * Takes over a real terminal until Ctrl+C. Headless callers use `runTerminalWorkspace`.
+ */
+export async function runAttachedWorkspace(
+  columns = process.stdout.columns || 100,
+): Promise<number> {
+  const engine = openProcessEngine();
+  let closed = false;
+  let release = (): void => undefined;
+  const done = new Promise<void>((resolve) => {
+    const finish = (): void => {
+      if (closed) return;
+      closed = true;
+      resolve();
+    };
+    release = guardTerminal(finish, {
+      on: (signal, listener) => {
+        process.on(signal, listener);
+      },
+      off: (signal, listener) => {
+        process.off(signal, listener);
+      },
+    });
+    void engine
+      .start({
+        columns,
+        rows: process.stdout.rows || 24,
+        theme: resolveThemeFromProcess(),
+      })
+      .then(() => {
+        engine.listen((data) => {
+          if (routeWorkspaceKey(data) === "cancel") finish();
+        });
+        const width = process.stdout.columns || columns;
+        engine.setFrame(renderWorkspace(previewModel(width, "Limited")));
+      })
+      .catch(() => {
+        finish();
+      });
+  });
+  try {
+    await done;
+    return 0;
+  } finally {
+    release();
+    await engine.stop();
+  }
 }
 
 /** Subscribe the workspace to Control Plane events. The view does not decide policy. */

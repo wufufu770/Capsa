@@ -22,6 +22,7 @@ export {
   guardTerminal,
   l3PasteTag,
   MemoryTerminal,
+  openProcessEngine,
   PiTerminalEngine,
   readPaste,
   routeWorkspaceKey,
