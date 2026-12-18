@@ -2,7 +2,7 @@
 
 Context-First Secure Agent Harness. The command is `capsa`.
 
-Phase 1 is the headless secure core. Phase 2 adds the interactive terminal workspace: plan mode, sessions, model and thinking controls, and `capsa connect`.
+Phase 1 is the headless secure core. Phase 2 adds the interactive terminal workspace: plan mode, sessions, model and thinking controls, and `capsa connect`. Phase 3 adds trust-channel separation, the ledger, evidence pins, provenance, bounded compaction, `/context`, and hash-pinned `CAPSA.md` / `AGENTS.md` guidance.
 
 The normative document is [`docs/Capsa-v1.1-工程规范.md`](docs/Capsa-v1.1-工程规范.md) (v1.1-spec, 2026-12-18).
 

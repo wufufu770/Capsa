@@ -28,10 +28,14 @@ import {
   type EgressClass,
   inheritContextTaint,
   isTaskStatus,
+  manifestEntry,
+  manifestHandle,
   type TaintedMessage,
   type TaintLevel,
+  type TrustClass,
 } from "@capsa/shared-types";
 import {
+  type ArtifactRow,
   acquireWorkspaceLock,
   CasStore,
   type CheckpointRow,
@@ -41,10 +45,13 @@ import {
   insertCheckpoint,
   insertMessage,
   insertTask,
+  listArtifacts,
   listAudit,
   listCheckpoints,
+  listLedger,
   listMessages,
   listTasks,
+  type MessageRow,
   nextMessageSeq,
   openStateStore,
   updateCheckpointManifest,
@@ -64,6 +71,19 @@ export interface RuntimePaths {
   readonly workspace: string;
 }
 
+export interface UntrustedContext {
+  readonly origin: string;
+  readonly text: string;
+  readonly taintLevel?: TaintLevel;
+  readonly taintSources?: readonly string[];
+}
+
+export interface ProjectGuidanceInput {
+  readonly text: string;
+  readonly trustClass: "D" | "L3";
+  readonly origin: string;
+}
+
 export interface RunRequest {
   readonly paths: RuntimePaths;
   readonly prompt: string;
@@ -73,6 +93,8 @@ export interface RunRequest {
   readonly signal?: AbortSignal;
   readonly maxTurns?: number;
   readonly limits?: BudgetLimits;
+  readonly untrusted?: readonly UntrustedContext[];
+  readonly projectGuidance?: ProjectGuidanceInput;
 }
 
 interface Manifest {
@@ -149,17 +171,49 @@ export async function runTask(
           "You are Capsa. Use the provided tools for workspace access. Do not assume unstated permissions.",
         now: new Date().toISOString(),
       });
-      insertMessage(db, {
-        taskId,
-        agentId: AGENT_ID,
-        seq: seq + 1,
-        role: "user",
-        trustClass: "L0",
-        taintLevel: "none",
-        taintSources: [],
-        contentText: request.prompt,
-        now: new Date().toISOString(),
-      });
+      let nextSeq = seq + 1;
+      if (request.prompt.length > 0) {
+        insertMessage(db, {
+          taskId,
+          agentId: AGENT_ID,
+          seq: nextSeq,
+          role: "user",
+          trustClass: "L0",
+          taintLevel: "none",
+          taintSources: [],
+          contentText: request.prompt,
+          now: new Date().toISOString(),
+        });
+        nextSeq += 1;
+      }
+      if (request.projectGuidance) {
+        insertMessage(db, {
+          taskId,
+          agentId: AGENT_ID,
+          seq: nextSeq,
+          role: "user",
+          trustClass: request.projectGuidance.trustClass,
+          taintLevel: "none",
+          taintSources: [],
+          contentText: request.projectGuidance.text,
+          now: new Date().toISOString(),
+        });
+        nextSeq += 1;
+      }
+      for (const item of request.untrusted ?? []) {
+        insertMessage(db, {
+          taskId,
+          agentId: AGENT_ID,
+          seq: nextSeq,
+          role: "user",
+          trustClass: "L3",
+          taintLevel: item.taintLevel ?? "none",
+          taintSources: item.taintSources ?? [],
+          contentText: item.text,
+          now: new Date().toISOString(),
+        });
+        nextSeq += 1;
+      }
     });
     events.push({ type: "task", taskId, status: "running", badge: caps.badge });
     const gateway = new SqliteToolGateway({
@@ -231,16 +285,24 @@ async function loop(input: {
   machine: ReturnType<typeof createTaskStateMachine>;
 }): Promise<number> {
   let callSeq = 0;
-  const loaded = await input.store.immediate((db) => listMessages(db, input.taskId, AGENT_ID));
-  let messages: TaintedMessage[] = loaded.map(toTainted);
+  const loaded = await input.store.immediate((db) => ({
+    messages: listMessages(db, input.taskId, AGENT_ID),
+    ledger: listLedger(db, input.taskId),
+    artifacts: listArtifacts(db, input.taskId),
+  }));
+  let messages: TaintedMessage[] = loaded.messages
+    .filter((row) => row.is_active_branch !== 0)
+    .map(toTainted);
+  const pinned = pinnedContext(input.taskId, loaded.ledger, loaded.artifacts);
   for (let turn = 0; turn < input.maxTurns; turn += 1) {
     if (input.signal.aborted) {
       await transition(input, "cancelled", "cancelled");
       input.events.push({ type: "done", taskId: input.taskId, status: "cancelled" });
       return 1;
     }
+    const context = [...pinned, ...messages];
     const taint = inheritContextTaint(
-      messages.map((message) => ({
+      context.map((message) => ({
         id: message.messageId,
         taintLevel: message.taintLevel,
         taintSources: message.taintSources,
@@ -255,7 +317,7 @@ async function loop(input: {
         providerId: input.providerId,
         modelId: input.modelId,
         egressClass: input.egressClass,
-        messages,
+        messages: context,
         maxTaintInContext: taint.taintLevel,
         taintSources: taint.taintSources,
         signal: input.signal,
@@ -658,14 +720,89 @@ async function transition(
   );
 }
 
-function toTainted(row: {
-  message_id: string;
-  role: string;
-  trust_class: string;
-  content_text: string | null;
-  taint_level: string;
-  taint_sources_json: string;
-}): TaintedMessage {
+function pinnedContext(
+  taskId: string,
+  ledger: readonly {
+    item_id: string;
+    trust_class: string;
+    kind: string;
+    text_content: string;
+    taint_level: string;
+    taint_sources_json: string;
+  }[],
+  artifacts: readonly ArtifactRow[],
+): TaintedMessage[] {
+  const pinned: TaintedMessage[] = [];
+  for (const item of ledger) {
+    const trustClass: TrustClass = item.trust_class === "F" ? "F" : "D";
+    pinned.push({
+      messageId: item.item_id,
+      role: "user",
+      trustClass,
+      channelKind: item.kind,
+      contentText: item.text_content,
+      taintLevel: asTaint(item.taint_level),
+      taintSources: parseSources(item.taint_sources_json),
+    });
+  }
+  if (artifacts.length > 0) {
+    const entries = artifacts.map((row) =>
+      manifestEntry({
+        artifactId: row.artifact_id,
+        kind: row.kind,
+        locator: row.origin,
+        sha256: row.sha256,
+        byteSize: row.byte_size,
+        trustClass: asTrust(row.trust_class),
+        taintLevel: asTaint(row.taint_level),
+      }),
+    );
+    const taint = inheritContextTaint(
+      entries.map((entry) => ({
+        id: entry.artifactId,
+        taintLevel: entry.taintLevel,
+        taintSources: parseSources(
+          artifacts.find((row) => row.artifact_id === entry.artifactId)?.taint_sources_json ?? "[]",
+        ),
+      })),
+    );
+    pinned.push({
+      messageId: `manifest_${taskId}`,
+      role: "user",
+      trustClass: "L3",
+      channelKind: "manifest",
+      contentText: entries.map((entry) => manifestHandle(entry)).join("\n"),
+      taintLevel: taint.taintLevel,
+      taintSources: taint.taintSources,
+    });
+  }
+  return pinned;
+}
+
+function asTrust(value: string): TrustClass {
+  if (value === "L0" || value === "D" || value === "L2" || value === "F" || value === "L3") {
+    return value;
+  }
+  return "L3";
+}
+
+function asTaint(value: string): TaintLevel {
+  if (value === "none" || value === "internal" || value === "restricted") return value;
+  return "none";
+}
+
+function parseSources(json: string): string[] {
+  try {
+    const parsed = JSON.parse(json) as unknown;
+    return Array.isArray(parsed)
+      ? parsed.filter((item): item is string => typeof item === "string")
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+function toTainted(row: MessageRow): TaintedMessage {
   const role =
     row.role === "system" || row.role === "user" || row.role === "assistant" || row.role === "tool"
       ? row.role
@@ -678,20 +815,14 @@ function toTainted(row: {
     row.trust_class === "L3"
       ? row.trust_class
       : "L3";
-  const taint =
-    row.taint_level === "none" || row.taint_level === "internal" || row.taint_level === "restricted"
-      ? row.taint_level
-      : "none";
-  const sources = JSON.parse(row.taint_sources_json) as unknown;
   return {
     messageId: row.message_id,
     role,
     trustClass: trust,
     contentText: row.content_text,
-    taintLevel: taint as TaintLevel,
-    taintSources: Array.isArray(sources)
-      ? sources.filter((item): item is string => typeof item === "string")
-      : [],
+    taintLevel: asTaint(row.taint_level),
+    taintSources: parseSources(row.taint_sources_json),
+    ...(row.content_artifact_id ? { contentArtifactId: row.content_artifact_id } : {}),
   };
 }
 

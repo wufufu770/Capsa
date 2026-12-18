@@ -26,6 +26,35 @@ function mixedClasses(token: string): boolean {
   return /[A-Z]/.test(token) && /[a-z]/.test(token) && /\d/.test(token);
 }
 
+/**
+ * Redact a multi-line snapshot without shifting later line numbers.
+ * Private-key blocks and per-line secret hits become `[REDACTED]` on those lines only.
+ */
+export function redactPreservingLines(text: string): { text: string; redactedLines: number[] } {
+  const newline = text.endsWith("\n");
+  const lines = text.length === 0 ? [] : text.split("\n");
+  if (lines[lines.length - 1] === "") lines.pop();
+  const redacted = new Set<number>();
+  const key = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g;
+  for (const match of text.matchAll(key)) {
+    const start = text.slice(0, match.index ?? 0).split("\n").length;
+    const end = text.slice(0, (match.index ?? 0) + match[0].length).split("\n").length;
+    for (let line = start; line <= end; line += 1) redacted.add(line);
+  }
+  const next = lines.map((line, index) => {
+    const lineNo = index + 1;
+    if (redacted.has(lineNo)) return "[REDACTED]";
+    const result = redactSecrets(line);
+    const safe = result.text.includes("\n") ? "[REDACTED]" : result.text;
+    if (safe !== line) redacted.add(lineNo);
+    return safe;
+  });
+  return {
+    text: next.join("\n") + (newline ? "\n" : ""),
+    redactedLines: [...redacted].sort((left, right) => left - right),
+  };
+}
+
 /** Best-effort secret redaction before a payload leaves the host. Line count is unchanged. */
 export function redactSecrets(text: string): { text: string; redactions: number } {
   let redactions = 0;

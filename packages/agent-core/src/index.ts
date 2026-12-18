@@ -7,7 +7,15 @@ export const AGENT_CORE = {
   staticToolSurface: true,
 } as const;
 
-export type { LoopEvent, RunRequest, RuntimePaths } from "./runtime.js";
+export { applyMainCompaction } from "./compaction.js";
+export type {
+  LoopEvent,
+  ProjectGuidanceInput,
+  RunRequest,
+  RuntimePaths,
+  UntrustedContext,
+} from "./runtime.js";
 export { resumeTask, runTask, statusTask, undoTask } from "./runtime.js";
+export { pinSnapshot, snapshotManifest, storeRedactedSnapshot } from "./snapshot.js";
 export type { WorkspaceIo } from "./tools.js";
 export { createBuiltinTools, workspaceIo } from "./tools.js";

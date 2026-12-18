@@ -5,6 +5,7 @@ import {
   CapsaError,
   type EgressClass,
   egressCeiling,
+  frameBlock,
   inheritContextTaint,
   type ModelCompletionRequest,
   type ModelGateway,
@@ -21,6 +22,7 @@ import {
   getTask,
   insertAudit,
   insertMessage,
+  insertProvenanceEdge,
   latestAudit,
   nextMessageSeq,
   type StateStore,
@@ -98,7 +100,13 @@ export class SqliteModelGateway implements ModelGateway {
     await this.assertBudget(req.taskId, req.agentId);
     const redacted = req.messages.map((message) => ({
       role: message.role,
-      content: redactSecrets(message.contentText ?? "").text,
+      content: frameBlock({
+        id: message.messageId,
+        trustClass: message.trustClass,
+        origin: message.trustClass === "L3" ? "untrusted" : "session",
+        kind: message.channelKind ?? defaultChannelKind(message),
+        text: redactSecrets(message.contentText ?? "").text,
+      }),
     }));
     const idempotencyKey = createHash("sha256")
       .update(`${req.taskId}:${req.agentId}:${req.role}:${req.messages.length}`)
@@ -146,6 +154,30 @@ export class SqliteModelGateway implements ModelGateway {
           costUsd: usage.costUsd,
           now,
         });
+        for (const source of req.messages) {
+          insertProvenanceEdge(db, {
+            taskId: req.taskId,
+            srcType: "message",
+            srcId: source.messageId,
+            dstType: "message",
+            dstId: message.messageId,
+            relation: "derived_from",
+            propagatedTaint: message.taintLevel,
+            now,
+          });
+          if (source.contentArtifactId) {
+            insertProvenanceEdge(db, {
+              taskId: req.taskId,
+              srcType: "artifact",
+              srcId: source.contentArtifactId,
+              dstType: "message",
+              dstId: message.messageId,
+              relation: "read_into",
+              propagatedTaint: message.taintLevel,
+              now,
+            });
+          }
+        }
         addTaskCost(db, req.taskId, usage.costUsd, now);
         const audit = appendModelAudit(
           db,
@@ -326,6 +358,15 @@ export class SqliteModelGateway implements ModelGateway {
     );
     appendChainHead(this.options.auditChainPath, audit.auditSeq, audit.rowHash, now);
   }
+}
+
+function defaultChannelKind(message: TaintedMessage): string {
+  if (message.role === "system") return "system";
+  if (message.trustClass === "F") return "observation";
+  if (message.role === "tool" || message.trustClass === "L3") return "data";
+  if (message.trustClass === "D") return "decision";
+  if (message.trustClass === "L2") return "instruction";
+  return "instruction";
 }
 
 function stricterEgress(left: EgressClass, right: EgressClass): EgressClass {

@@ -2,7 +2,7 @@ import { CAPSA_PRODUCT } from "@capsa/shared-types";
 
 export const TERMINAL_UI = {
   packageId: "@capsa/terminal-ui",
-  phase: "phase2",
+  phase: "phase3",
   product: CAPSA_PRODUCT.name,
 } as const;
 
@@ -31,6 +31,7 @@ export {
   UnboundTerminalEngine,
 } from "./engine/index.js";
 export type {
+  LedgerBadge,
   OverlayModel,
   SecurityBadge,
   ThinkingLabel,
@@ -41,7 +42,9 @@ export type {
 export {
   headroomBand,
   headroomBar,
+  ledgerBadgeLine,
   renderApproval,
+  renderContextPanel,
   renderOverlay,
   renderWorkspace,
 } from "./layout.js";

@@ -1,3 +1,4 @@
+import { applyMainCompaction } from "@capsa/agent-core";
 import {
   deactivateAllMessages,
   getTask,
@@ -10,8 +11,9 @@ import {
   updateTaskStatus,
 } from "@capsa/state-store";
 import { expandAtFiles, parseComposer, tagShellOutput } from "./composer.js";
+import { buildContextPanel, contextPanelText } from "./context-panel.js";
 import type { ControlPlane } from "./control.js";
-import { loadRegistry, type ModelCard, switchModel } from "./models.js";
+import { loadRegistry, switchModel } from "./models.js";
 import { sandboxForMode, transitionMode } from "./plan.js";
 import { forkSession, rewindSession, searchSessions } from "./sessions.js";
 import { cycleThinking, reasoningBudget, THINKING_LEVELS, type ThinkingLevel } from "./thinking.js";
@@ -37,7 +39,7 @@ const HELP = [
   "/model <id>    switch model (restricted context blocks a cloud switch)",
   "/thinking off|low|medium|high",
   "/sessions  /rewind <message-id>  /fork",
-  "/context  /goal  /undo  /clear  /help",
+  "/context  /compact  /goal  /undo  /clear  /help",
 ].join("\n");
 
 export async function dispatchSlash(
@@ -117,8 +119,27 @@ export async function dispatchSlash(
       });
       return { session, text: `Forked ${forked.taskId}`, data: forked };
     }
-    case "/context":
-      return { session, text: contextSummary(session), data: { overlay: "context" } };
+    case "/context": {
+      const panel = await buildContextPanel(store, session);
+      return { session, text: contextPanelText(panel), data: panel };
+    }
+    case "/compact": {
+      const card = loadRegistry(session.configDir).models.find(
+        (model) => model.id === session.modelId,
+      );
+      const windowTokens = card?.qualityWindow || card?.contextLimit || 160_000;
+      const result = await applyMainCompaction(store, {
+        taskId: session.taskId,
+        agentId: session.agentId,
+        windowTokens,
+        ...(arg.length > 0 ? { focus: arg } : {}),
+      });
+      return {
+        session,
+        text: `Compacted. Reinjection ${result.reinjectedTokens}/${result.budgetTokens} tok. Thinking stripped ${result.thinkingStripped}. Taint ${result.taintLevel}.`,
+        data: result,
+      };
+    }
     case "/goal": {
       if (arg.length === 0) {
         const task = await store.immediate((db) => getTask(db, session.taskId));
@@ -228,18 +249,6 @@ function setModel(
     text: `Model ${switched.model.id}. Prompt cache prefix will reset.`,
     data: switched,
   };
-}
-
-function contextSummary(session: SlashSession): string {
-  const card: ModelCard | undefined = loadRegistry(session.configDir).models.find(
-    (model) => model.id === session.modelId,
-  );
-  const window = card?.qualityWindow ?? 0;
-  return [
-    `/context · window ${window}`,
-    `mode ${session.mode} · model ${session.modelId} · thinking ${session.thinking}`,
-    `taint ${session.contextTaint}`,
-  ].join("\n");
 }
 
 export async function rememberUserMessage(

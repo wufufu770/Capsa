@@ -9,6 +9,7 @@
   "references": [
     { "path": "../shared-types" },
     { "path": "../state-store" },
-    { "path": "../gateway" }
+    { "path": "../gateway" },
+    { "path": "../agent-core" }
   ]
 }

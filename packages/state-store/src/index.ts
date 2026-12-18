@@ -6,6 +6,8 @@ export {
   StateStoreError,
   WorkspaceLockError,
 } from "./errors.js";
+export { invalidateLedgerItems, parseDependsOnJson, parseEvidencePinsJson } from "./ledger.js";
+export { readCasLineRange, readCasText } from "./manifest.js";
 export type {
   MigrateFileOptions,
   MigrationFailureInjection,
@@ -13,7 +15,10 @@ export type {
   SqlMigration,
 } from "./migrate.js";
 export { builtinMigrations, migrateFile, migrateHandle } from "./migrate.js";
+export type { ProvenanceRow } from "./provenance.js";
+export { insertProvenanceEdge, listProvenanceEdges } from "./provenance.js";
 export type {
+  ArtifactRow,
   AuditRow,
   CheckpointRow,
   GrantRow,
@@ -27,9 +32,11 @@ export {
   addTaskCost,
   countRunningSlots,
   deactivateAllMessages,
+  deactivateMessage,
   deactivateMessagesAfter,
   deleteTodo,
   finishToolCall,
+  getArtifact,
   getCheckpoint,
   getTask,
   getToolCall,
@@ -43,10 +50,12 @@ export {
   insertTodo,
   insertToolCall,
   latestAudit,
+  listArtifacts,
   listAudit,
   listCheckpoints,
   listGrants,
   listLedger,
+  listLedgerAll,
   listMessages,
   listTasks,
   listTodos,
@@ -57,6 +66,7 @@ export {
   revokeSessionGrants,
   sumCostSince,
   updateCheckpointManifest,
+  updateMessageText,
   updateTaskGoal,
   updateTaskMode,
   updateTaskStatus,

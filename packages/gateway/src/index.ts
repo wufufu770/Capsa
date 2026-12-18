@@ -46,6 +46,6 @@ export {
   ProviderRequestError,
   retryAfterMs,
 } from "./providers.js";
-export { redactSecrets } from "./redact.js";
+export { redactPreservingLines, redactSecrets } from "./redact.js";
 export type { ToolGatewayOptions, ToolTextResult } from "./tool-gateway.js";
 export { SqliteToolGateway } from "./tool-gateway.js";

@@ -9,6 +9,8 @@ import {
   listLedger,
   listMessages,
   listTasks,
+  parseDependsOnJson,
+  parseEvidencePinsJson,
   type StateStore,
   type TaskRow,
   updateTaskTitle,
@@ -144,6 +146,8 @@ export async function forkSession(
         taintLevel: item.taint_level,
         taintSources: parseSources(item.taint_sources_json),
         mergedBy: mergedBy(item.merged_by),
+        dependsOn: parseDependsOnJson(item.depends_on_json),
+        evidencePins: parseEvidencePinsJson(item.evidence_pins_json),
         now,
       });
     }

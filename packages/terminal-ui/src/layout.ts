@@ -1,3 +1,4 @@
+import { type ContextPanelModel, factBadge, renderContextText } from "@capsa/shared-types";
 import type { ApprovalModel } from "./approval.js";
 import { paint } from "./paint.js";
 import { DESIGN_TOKENS, MARK, type ResolvedTheme } from "./theme.js";
@@ -26,6 +27,20 @@ export interface OverlayModel {
   readonly hint: string;
 }
 
+export interface LedgerBadge {
+  readonly itemId: string;
+  readonly kind: "observation" | "assertion";
+  readonly detail: string;
+}
+
+export function ledgerBadgeLine(item: LedgerBadge): string {
+  return `F ${item.itemId} ${factBadge(item.kind)} ${item.detail}`;
+}
+
+export function renderContextPanel(model: ContextPanelModel, columns: number): string[] {
+  return renderContextText(model).map((line) => fit(line, columns));
+}
+
 export interface WorkspaceModel {
   readonly columns: number;
   readonly theme: ResolvedTheme;
@@ -41,9 +56,11 @@ export interface WorkspaceModel {
   readonly headroomUsed: number;
   readonly transcript: readonly TranscriptEntry[];
   readonly todos: readonly TodoLine[];
+  readonly ledger?: readonly LedgerBadge[];
   readonly input: string;
   readonly approval?: ApprovalModel;
   readonly overlay?: OverlayModel;
+  readonly contextPanel?: ContextPanelModel;
 }
 
 export function headroomBand(used: number): "green" | "yellow" | "orange" | "red" {
@@ -86,7 +103,13 @@ export function renderWorkspace(model: WorkspaceModel): string[] {
     }
     lines.push(fit("", columns));
   }
+  if (model.ledger && model.ledger.length > 0) {
+    lines.push(fit(" Ledger", columns));
+    for (const item of model.ledger) lines.push(fit(`  ${ledgerBadgeLine(item)}`, columns));
+    lines.push(fit("", columns));
+  }
   if (model.approval) lines.push(...renderApproval(model.approval, model.theme, columns));
+  if (model.contextPanel) lines.push(...renderContextPanel(model.contextPanel, columns));
   if (model.overlay) lines.push(...renderOverlay(model.overlay, columns));
   lines.push(rule(columns));
   lines.push(inputBar(model, compact));

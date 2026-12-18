@@ -1,13 +1,15 @@
-import { readFileSync } from "node:fs";
+import { lstatSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   type LoopEvent,
+  type ProjectGuidanceInput,
   type RuntimePaths,
   resumeTask,
   runTask,
   statusTask,
+  type UntrustedContext,
   undoTask,
 } from "@capsa/agent-core";
 import {
@@ -17,8 +19,9 @@ import {
   type ModelProvider,
   openAiProvider,
 } from "@capsa/gateway";
+import { projectGuidanceText, resolveProjectInstruction } from "@capsa/interactive";
 import { SecretBroker } from "@capsa/security-kernel";
-import { CAPSA_PRODUCT } from "@capsa/shared-types";
+import { CAPSA_PRODUCT, splitCliChannels } from "@capsa/shared-types";
 import { runAttachedWorkspace, runTerminalWorkspace } from "@capsa/terminal";
 
 const COMMANDS = ["run", "resume", "undo", "status", "connect"] as const;
@@ -55,7 +58,7 @@ export function helpText(): string {
     `${CAPSA_PRODUCT.cli} — ${CAPSA_PRODUCT.subtitle}`,
     "",
     "Usage:",
-    `  ${CAPSA_PRODUCT.cli} run -p "<prompt>" [--output jsonl|text] [--workspace <path>] [--provider mock|openai|anthropic] [--model <id>]`,
+    `  ${CAPSA_PRODUCT.cli} run -p "<prompt>" [--context <data>] [--file <path>] [--stdin] [--keep-instruction] [--output jsonl|text] [--workspace <path>] [--provider mock|openai|anthropic] [--model <id>]`,
     `  ${CAPSA_PRODUCT.cli} resume <task-id> [--confirm <call-id>=completed|skip|retry]`,
     `  ${CAPSA_PRODUCT.cli} undo <task-id> [--checkpoint <id>]`,
     `  ${CAPSA_PRODUCT.cli} status [<task-id>]`,
@@ -113,12 +116,15 @@ export async function runCli(argv: readonly string[], io: CliIo = defaultIo): Pr
         io.stderr("run requires -p <prompt>.\n");
         return 1;
       }
+      const prepared = await prepareRunInput(parsed, paths, prompt, io);
       const result = await runTask({
         paths,
-        prompt,
+        prompt: prepared.prompt,
         provider: buildProvider(parsed),
         model: parsed.options.model ?? "mock",
         signal: AbortSignal.timeout(120_000),
+        ...(prepared.untrusted.length > 0 ? { untrusted: prepared.untrusted } : {}),
+        ...(prepared.projectGuidance ? { projectGuidance: prepared.projectGuidance } : {}),
       });
       emit(io, result.events, parsed.options.output ?? "text");
       return result.code;
@@ -166,6 +172,71 @@ export async function runCli(argv: readonly string[], io: CliIo = defaultIo): Pr
     io.stderr(`${message}\n`);
     return 1;
   }
+}
+
+async function prepareRunInput(
+  parsed: Parsed,
+  paths: RuntimePaths,
+  prompt: string,
+  io: CliIo,
+): Promise<{
+  prompt: string;
+  untrusted: UntrustedContext[];
+  projectGuidance?: ProjectGuidanceInput;
+}> {
+  const fileText = parsed.options.file ? readUntrustedFile(parsed.options.file) : undefined;
+  const stdin = parsed.options.stdin === "1" ? await readStdinText() : undefined;
+  const split = splitCliChannels({
+    positional: prompt,
+    ...(parsed.options.context === undefined ? {} : { context: parsed.options.context }),
+    ...(fileText === undefined ? {} : { fileText }),
+    ...(stdin === undefined || stdin.length === 0 ? {} : { stdin }),
+    keepInstruction: parsed.options["keep-instruction"] === "1",
+  });
+  if (split.notice) io.stderr(`${split.notice}\n`);
+  const instruction = split.channels.find((channel) => channel.trustClass === "L0");
+  const untrusted = split.channels
+    .filter((channel) => channel.trustClass === "L3")
+    .map((channel) => ({ origin: channel.origin, text: channel.text }));
+  const guidance = resolveProjectInstruction(paths.workspace, paths.configDir);
+  if (guidance.confirmBar.length > 0 && guidance.needsConfirm)
+    io.stderr(`${guidance.confirmBar}\n`);
+  let projectGuidance: ProjectGuidanceInput | undefined;
+  if (guidance.status === "ready" && guidance.file) {
+    projectGuidance = {
+      trustClass: guidance.trustClass === "D" ? "D" : "L3",
+      origin: "project_doc",
+      text: projectGuidanceText(guidance.file, guidance.trustClass),
+    };
+  }
+  const l0 = instruction?.text ?? "";
+  const fallback = untrusted.length > 0 ? "See the attached untrusted data." : prompt;
+  return {
+    prompt: l0.length > 0 ? l0 : fallback,
+    untrusted,
+    ...(projectGuidance ? { projectGuidance } : {}),
+  };
+}
+
+function readUntrustedFile(path: string): string {
+  const stat = lstatSync(path);
+  if (stat.isSymbolicLink()) throw new Error(`Refusing to follow symlink ${path}.`);
+  if (!stat.isFile()) throw new Error(`Not a file: ${path}.`);
+  if (stat.size > 1_048_576) throw new Error(`File exceeds 1MB: ${path}.`);
+  return readFileSync(path, "utf8");
+}
+
+async function readStdinText(): Promise<string> {
+  if (process.stdin.isTTY === true) return "";
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for await (const chunk of process.stdin) {
+    const buffer = Buffer.from(chunk);
+    total += buffer.byteLength;
+    if (total > 1_048_576) break;
+    chunks.push(buffer);
+  }
+  return Buffer.concat(chunks).toString("utf8");
 }
 
 function emit(io: CliIo, events: readonly LoopEvent[], output: string): void {
@@ -297,6 +368,8 @@ function parseArgv(argv: readonly string[]): Parsed {
     const token = argv[index] ?? "";
     if (token === "--help" || token === "-h") help = true;
     else if (token === "--version" || token === "-V") version = true;
+    else if (token === "--keep-instruction") options["keep-instruction"] = "1";
+    else if (token === "--stdin") options.stdin = "1";
     else if (token === "-p" || token === "--prompt") options.p = argv[++index] ?? "";
     else if (token.startsWith("--")) {
       const key = token.slice(2);

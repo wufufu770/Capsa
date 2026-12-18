@@ -3,6 +3,49 @@ export {
   PHASE0,
 } from "./brand.js";
 export type {
+  AssembledChannel,
+  AssembledPrompt,
+  ChannelSplitHint,
+  ClassifiedInput,
+  LedgerWriteKind,
+  LedgerWriter,
+  ParsedChannel,
+  PromptBlock,
+  PromptSection,
+} from "./channels.js";
+export {
+  assemblePrompt,
+  channelSplitHint,
+  classifyTerminalChannel,
+  estimateTokens,
+  frameBlock,
+  ledgerWriteAllowed,
+  PROJECT_GUIDANCE_CAN_RELAX_POLICY,
+  PROMPT_SECTION_ORDER,
+  parsePromptChannels,
+  prefixHash,
+  projectGuidancePreamble,
+  sanitizeChannelId,
+  sanitizeUntrusted,
+  splitCliChannels,
+  splitInstructionBody,
+} from "./channels.js";
+export type {
+  CompactionResult,
+  CompactionTurn,
+  ReinjectionGroup,
+  ReinjectionItem,
+} from "./compaction.js";
+export {
+  budgetBand,
+  compactContext,
+  compactionWouldRetrigger,
+  reinjectionBudget,
+  stripThinkingBlocks,
+} from "./compaction.js";
+export type { ContextPanelModel } from "./context-view.js";
+export { formatTokens, renderContextText } from "./context-view.js";
+export type {
   ArtifactRecord,
   ExecRequest,
   ExecResult,
@@ -38,6 +81,18 @@ export {
   SandboxCapabilityError,
   TaintBlockedError,
 } from "./errors.js";
+export type { EvidencePin, ManifestEntry, PinFreshness } from "./evidence.js";
+export {
+  assessPin,
+  estimateTokensFromBytes,
+  fileLines,
+  lineRangeHash,
+  manifestEntry,
+  manifestHandle,
+  pinFromLines,
+  sha256Text,
+  toolOutputTokenCap,
+} from "./evidence.js";
 export type {
   AgentEvent,
   AgentInput,
@@ -59,6 +114,13 @@ export {
   USAGE_REPORTING,
 } from "./harness.js";
 export { idempotencyKey, recoveryActionFor } from "./idempotency.js";
+export type { LedgerGraphNode, LedgerGraphStatus } from "./ledger-graph.js";
+export {
+  ASSERTION_BADGE,
+  cascadeInvalidate,
+  factBadge,
+  OBSERVATION_BADGE,
+} from "./ledger-graph.js";
 export type { ContextTaintItem, TaintedInput, TaintMetadata } from "./taint.js";
 export {
   assertTaintFitsEgress,
@@ -72,6 +134,8 @@ export {
   TAINT_RANK,
   taintFitsEgress,
 } from "./taint.js";
+export type { PropagatedTaint, TaintGraphEdge, TaintGraphNode } from "./taint-graph.js";
+export { propagateMonotonicTaint } from "./taint-graph.js";
 export type { TaskStateMachine } from "./task-state-machine.js";
 export {
   createTaskStateMachine,

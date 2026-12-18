@@ -14,7 +14,9 @@ import {
 import type { SandboxBackend, SandboxHandle } from "@capsa/shared-types";
 import {
   CapsaError,
+  estimateTokens,
   idempotencyKey,
+  manifestHandle,
   maxTaint,
   type PendingRecoveryPlan,
   recoveryActionFor,
@@ -32,6 +34,7 @@ import {
   insertAudit,
   insertGrant,
   insertMessage,
+  insertProvenanceEdge,
   insertToolCall,
   latestAudit,
   listGrants,
@@ -42,6 +45,7 @@ import {
   type ToolCallRow,
 } from "@capsa/state-store";
 import { isReadOnlyArgv } from "./plan-mode.js";
+import { redactPreservingLines } from "./redact.js";
 
 const SPILL_BYTES = 8 * 1024;
 
@@ -453,7 +457,10 @@ export class SqliteToolGateway implements ToolGateway {
       let artifactId: string | undefined;
       let modelText = capped.text;
       if (spill) {
-        const stored = this.options.cas.put(bytes);
+        const redacted = redactPreservingLines(capped.text);
+        const payload = Buffer.from(redacted.text);
+        const stored = this.options.cas.put(payload);
+        const origin = `tool:${tool.name}`;
         artifactId = await this.options.store.immediate((db) =>
           insertArtifact(db, {
             taskId: req.taskId,
@@ -463,11 +470,18 @@ export class SqliteToolGateway implements ToolGateway {
             trustClass: "L3",
             taintLevel: taint,
             taintSources,
-            origin: `tool:${tool.name}`,
+            redactedLines: redacted.redactedLines,
+            origin,
             now,
           }),
         );
-        modelText = `[output stored as artifact ${artifactId} sha256 ${stored.sha256} bytes ${stored.byteSize}${capped.truncated ? " truncated at the output cap" : ""}]\n${capped.text.slice(0, 2000)}`;
+        modelText = manifestHandle({
+          artifactId,
+          kind: "tool_output",
+          locator: origin,
+          tokenEstimate: estimateTokens(redacted.text),
+          sha256: stored.sha256,
+        });
       }
       await this.finish(
         req.taskId,
@@ -600,9 +614,10 @@ export class SqliteToolGateway implements ToolGateway {
         taintLevel,
         now,
       });
+      let messageId: string | null = null;
       if (content !== null) {
         const seq = nextMessageSeq(db, taskId, agentId);
-        insertMessage(db, {
+        messageId = insertMessage(db, {
           taskId,
           agentId,
           seq,
@@ -614,6 +629,30 @@ export class SqliteToolGateway implements ToolGateway {
           ...(artifactId === null ? {} : { contentArtifactId: artifactId }),
           now,
         });
+      }
+      if (artifactId !== null) {
+        insertProvenanceEdge(db, {
+          taskId,
+          srcType: "artifact",
+          srcId: artifactId,
+          dstType: "tool_call",
+          dstId: callId,
+          relation: "read_into",
+          propagatedTaint: taintLevel,
+          now,
+        });
+        if (messageId !== null) {
+          insertProvenanceEdge(db, {
+            taskId,
+            srcType: "artifact",
+            srcId: artifactId,
+            dstType: "message",
+            dstId: messageId,
+            relation: "read_into",
+            propagatedTaint: taintLevel,
+            now,
+          });
+        }
       }
       return this.appendAudit(db, taskId, agentId, `tool.${event}`, { callId, status }, now);
     });

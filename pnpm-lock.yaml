@@ -106,6 +106,9 @@ importers:
 
   packages/interactive:
     dependencies:
+      '@capsa/agent-core':
+        specifier: workspace:*
+        version: link:../agent-core
       '@capsa/gateway':
         specifier: workspace:*
         version: link:../gateway

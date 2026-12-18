@@ -1,4 +1,7 @@
 import { randomUUID } from "node:crypto";
+import type { EvidencePin } from "@capsa/shared-types";
+import { StateStoreError } from "./errors.js";
+import { insertProvenanceEdge } from "./provenance.js";
 import type { SqliteHandle } from "./sqlite.js";
 
 export interface TaskRow {
@@ -654,12 +657,32 @@ export interface LedgerRow {
   trust_class: string;
   kind: string;
   text_content: string;
+  evidence_pins_json: string;
+  depends_on_json: string;
   status: string;
   taint_level: string;
   taint_sources_json: string;
   merged_by: string;
+  rev: number;
+  revoked_by: string | null;
+  revoke_reason: string | null;
   created_at: string;
   updated_at: string;
+}
+
+export interface ArtifactRow {
+  artifact_id: string;
+  task_id: string;
+  kind: string;
+  sha256: string;
+  byte_size: number;
+  trust_class: string;
+  taint_level: string;
+  taint_sources_json: string;
+  redacted_lines_json: string;
+  origin: string;
+  tags_json: string;
+  created_at: string;
 }
 
 export function listLedger(db: SqliteHandle, taskId: string): LedgerRow[] {
@@ -667,6 +690,12 @@ export function listLedger(db: SqliteHandle, taskId: string): LedgerRow[] {
     .prepare(
       "SELECT * FROM ledger_items WHERE task_id = ? AND status = 'active' ORDER BY created_at ASC, item_id ASC",
     )
+    .all(taskId) as LedgerRow[];
+}
+
+export function listLedgerAll(db: SqliteHandle, taskId: string): LedgerRow[] {
+  return db
+    .prepare("SELECT * FROM ledger_items WHERE task_id = ? ORDER BY created_at ASC, item_id ASC")
     .all(taskId) as LedgerRow[];
 }
 
@@ -681,26 +710,99 @@ export function insertLedger(
     taintLevel?: string;
     taintSources?: readonly string[];
     mergedBy?: "user" | "main" | "runtime" | "stage_b";
+    dependsOn?: readonly string[] | null;
+    evidencePins?: readonly EvidencePin[];
     now: string;
   },
 ): string {
+  const expected = row.kind === "constraint" || row.kind === "decision" ? "D" : "F";
+  if (row.trustClass !== expected) {
+    throw new StateStoreError(
+      "LEDGER_KIND",
+      `Ledger kind ${row.kind} cannot be stored as trust ${row.trustClass}.`,
+    );
+  }
+  if (row.dependsOn === null) {
+    throw new StateStoreError("LEDGER_DEPENDS", "depends_on cannot be null.");
+  }
+  const dependsOn = row.dependsOn ?? [];
+  const pins = row.evidencePins ?? [];
+  for (const pin of pins) {
+    if (
+      !/^[0-9a-f]{64}$/.test(pin.rangeSha256) ||
+      pin.startLine < 1 ||
+      pin.endLine < pin.startLine
+    ) {
+      throw new StateStoreError(
+        "LEDGER_PIN",
+        "An evidence pin needs a sha256 and a positive line range.",
+      );
+    }
+  }
   const itemId = row.itemId ?? randomUUID();
+  const taintLevel = row.taintLevel ?? "none";
   db.prepare(
     `INSERT INTO ledger_items (
-      item_id, task_id, trust_class, kind, text_content, taint_level, taint_sources_json,
-      merged_by, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      item_id, task_id, trust_class, kind, text_content, evidence_pins_json, depends_on_json,
+      taint_level, taint_sources_json, merged_by, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     itemId,
     row.taskId,
     row.trustClass,
     row.kind,
     row.text,
-    row.taintLevel ?? "none",
+    JSON.stringify(pins),
+    JSON.stringify(dependsOn),
+    taintLevel,
     JSON.stringify(row.taintSources ?? []),
     row.mergedBy ?? "user",
     row.now,
     row.now,
   );
+  db.prepare(
+    `UPDATE tasks
+     SET ledger_version = ledger_version + 1,
+         constraints_version = constraints_version + ?,
+         updated_at = ?
+     WHERE task_id = ?`,
+  ).run(row.kind === "constraint" ? 1 : 0, row.now, row.taskId);
+  for (const pin of pins) {
+    insertProvenanceEdge(db, {
+      taskId: row.taskId,
+      srcType: "artifact",
+      srcId: pin.snapshotId,
+      dstType: "ledger_item",
+      dstId: itemId,
+      relation: "verified_by",
+      propagatedTaint: taintLevel,
+      now: row.now,
+    });
+  }
   return itemId;
+}
+
+export function listArtifacts(db: SqliteHandle, taskId: string): ArtifactRow[] {
+  return db
+    .prepare("SELECT * FROM artifacts WHERE task_id = ? ORDER BY created_at ASC, artifact_id ASC")
+    .all(taskId) as ArtifactRow[];
+}
+
+export function getArtifact(db: SqliteHandle, artifactId: string): ArtifactRow | undefined {
+  return db.prepare("SELECT * FROM artifacts WHERE artifact_id = ?").get(artifactId) as
+    | ArtifactRow
+    | undefined;
+}
+
+export function updateMessageText(db: SqliteHandle, messageId: string, contentText: string): void {
+  db.prepare("UPDATE session_messages SET content_text = ? WHERE message_id = ?").run(
+    contentText,
+    messageId,
+  );
+}
+
+export function deactivateMessage(db: SqliteHandle, messageId: string): void {
+  db.prepare("UPDATE session_messages SET is_active_branch = 0 WHERE message_id = ?").run(
+    messageId,
+  );
 }

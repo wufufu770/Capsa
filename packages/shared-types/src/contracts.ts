@@ -99,6 +99,11 @@ export interface TaintedMessage {
   readonly taintLevel: TaintLevel;
   readonly taintSources: readonly string[];
   readonly contentArtifactId?: string;
+  /**
+   * Ledger or channel kind supplied by the runtime.
+   * It cannot raise `trustClass`. Missing kinds stay data or memos.
+   */
+  readonly channelKind?: string;
 }
 
 export interface ModelUsage {
