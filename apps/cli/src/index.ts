@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { lstatSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -12,6 +13,7 @@ import {
   type UntrustedContext,
   undoTask,
 } from "@capsa/agent-core";
+import { resetCircuitBreaker, revokeLedgerItem } from "@capsa/fork-join";
 import {
   anthropicProvider,
   MockModelProvider,
@@ -22,9 +24,10 @@ import {
 import { projectGuidanceText, resolveProjectInstruction } from "@capsa/interactive";
 import { SecretBroker } from "@capsa/security-kernel";
 import { CAPSA_PRODUCT, splitCliChannels } from "@capsa/shared-types";
+import { openStateStore } from "@capsa/state-store";
 import { runAttachedWorkspace, runTerminalWorkspace } from "@capsa/terminal";
 
-const COMMANDS = ["run", "resume", "undo", "status", "connect"] as const;
+const COMMANDS = ["run", "resume", "undo", "status", "connect", "breaker", "review"] as const;
 type CommandName = (typeof COMMANDS)[number];
 
 export interface CliIo {
@@ -62,6 +65,8 @@ export function helpText(): string {
     `  ${CAPSA_PRODUCT.cli} resume <task-id> [--confirm <call-id>=completed|skip|retry]`,
     `  ${CAPSA_PRODUCT.cli} undo <task-id> [--checkpoint <id>]`,
     `  ${CAPSA_PRODUCT.cli} status [<task-id>]`,
+    `  ${CAPSA_PRODUCT.cli} breaker reset <task-id>`,
+    `  ${CAPSA_PRODUCT.cli} review revoke <task-id> <item-id> [--reason <text>]`,
     `  ${CAPSA_PRODUCT.cli} connect --provider <id> --api-key-file <path> [--keychain off]`,
     `  ${CAPSA_PRODUCT.cli} connect --provider <id> --api-key-env <NAME> --non-interactive`,
     "",
@@ -107,6 +112,9 @@ export async function runCli(argv: readonly string[], io: CliIo = defaultIo): Pr
   }
   if (parsed.command === "connect") {
     return connectCommand(parsed, io);
+  }
+  if (parsed.command === "breaker" || parsed.command === "review") {
+    return forkCommand(parsed, io);
   }
   try {
     const paths = runtimePaths(parsed);
@@ -296,6 +304,49 @@ function storedCredential(configDir: string, provider: string): string | null {
     }).get(provider);
   } catch {
     return null;
+  }
+}
+
+async function forkCommand(parsed: Parsed, io: CliIo): Promise<number> {
+  const taskId = parsed.positionals[2];
+  const action = parsed.positionals[1];
+  if (parsed.command === "breaker") {
+    if (action !== "reset" || !taskId) {
+      io.stderr("breaker reset requires a task id.\n");
+      return 1;
+    }
+  } else if (action !== "revoke" || !taskId || !parsed.positionals[3]) {
+    io.stderr("review revoke requires a task id and an item id.\n");
+    return 1;
+  }
+  const paths = runtimePaths(parsed);
+  const opened = openStateStore(join(paths.stateDir, "state.sqlite"));
+  const now = new Date().toISOString();
+  const policySha256 = createHash("sha256")
+    .update(parsed.command === "breaker" ? "capsa breaker reset" : "capsa review revoke")
+    .digest("hex");
+  try {
+    if (parsed.command === "breaker") {
+      await resetCircuitBreaker(opened.store, { taskId, policySha256, now });
+      io.stdout(`breaker reset ${taskId}\n`);
+      return 0;
+    }
+    const changed = await revokeLedgerItem(opened.store, {
+      taskId,
+      itemId: parsed.positionals[3] ?? "",
+      reason: parsed.options.reason ?? "review",
+      revokedBy: "user",
+      policySha256,
+      now,
+    });
+    io.stdout(`revoked ${changed.join(" ")}\n`);
+    return 0;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "fork command failed";
+    io.stderr(`${message}\n`);
+    return 1;
+  } finally {
+    opened.store.close();
   }
 }
 

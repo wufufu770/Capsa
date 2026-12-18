@@ -21,6 +21,7 @@
   ],
   "dependencies": {
     "@capsa/agent-core": "workspace:*",
+    "@capsa/fork-join": "workspace:*",
     "@capsa/gateway": "workspace:*",
     "@capsa/interactive": "workspace:*",
     "@capsa/security-kernel": "workspace:*",

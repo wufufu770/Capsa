@@ -18,7 +18,7 @@ Security Kernel（Policy、审批、SandboxBackend、Secret Broker、审计）
 State（SQLite 12 表，单写者；单轨 CAS）
 ```
 
-可选的 Fork–Join 与 外部 Harness Adapter 不在核心循环里。Phase 0 中 `packages/fork-join` 的 `enabled` 为 `false`，`packages/harness-adapters` 的适配器列表为空。
+单 Agent 循环默认不注册 `delegate`。`packages/fork-join` 实现了只读 Fork–Join（闸门、Capsule、槽位、整行复核、规则引擎、独立 Stage B）；`FORK_JOIN.enabled` 仍为 `false`，调用方显式加载。外部 Harness Adapter 列表仍为空。
 
 ## Phase 0 已经落地的部分
 

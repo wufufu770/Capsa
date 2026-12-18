@@ -356,10 +356,14 @@ export class LinuxSandboxBackend implements SandboxBackend {
         maxOutputBytes: 1024 * 1024,
       });
       if (result.exitCode !== 0) return { ...base, status: "invalid_ref" };
-      if (item.quote === undefined) return { ...base, status: "matched" };
-      const actual = Buffer.from(result.stdout).toString("utf8").replace(/\n$/, "");
+      const linesText = Buffer.from(result.stdout).toString("utf8");
+      const actual = linesText.replace(/\n$/, "");
+      if (item.quote === undefined) return { ...base, status: "matched", linesText };
       const expected = item.quote.replace(/\n$/, "");
-      return { ...base, status: actual === expected ? "matched" : "refuted" };
+      if (expected.length === 0) return { ...base, status: "refuted" };
+      // Substring of the whole line range. The caller stores `linesText`, not the fragment.
+      if (actual.includes(expected)) return { ...base, status: "matched", linesText };
+      return { ...base, status: "refuted" };
     } catch {
       return { ...base, status: "unverifiable" };
     }

@@ -1,0 +1,21 @@
+{
+  "id": "s0-small-note",
+  "repository": "synthetic-s0-note",
+  "public": false,
+  "distractor": false,
+  "userIntent": false,
+  "l0": "Read the note.",
+  "brief": "One short file.",
+  "readSet": ["notes/**"],
+  "criticalScope": [],
+  "window": 160000,
+  "files": {
+    "notes/readme.txt": "hello\n"
+  },
+  "quote": {
+    "path": "notes/readme.txt",
+    "start": 1,
+    "end": 1,
+    "text": "hello"
+  }
+}

@@ -10,6 +10,7 @@
     { "path": "../../packages/shared-types" },
     { "path": "../../packages/gateway" },
     { "path": "../../packages/agent-core" },
+    { "path": "../../packages/fork-join" },
     { "path": "../../packages/security-kernel" },
     { "path": "../../packages/state-store" },
     { "path": "../../packages/interactive" },

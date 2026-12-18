@@ -9,6 +9,7 @@ import {
   resolveThemeFromProcess,
   routeWorkspaceKey,
   type SecurityBadge,
+  toggleSidebar,
   type WorkspaceModel,
 } from "@capsa/terminal-ui";
 
@@ -73,11 +74,20 @@ export async function runAttachedWorkspace(
         theme: resolveThemeFromProcess(),
       })
       .then(() => {
+        let sidebarOpen = false;
+        const paint = (): void => {
+          const width = process.stdout.columns || columns;
+          engine.setFrame(renderWorkspace(previewModel(width, "Limited", sidebarOpen)));
+        };
         engine.listen((data) => {
-          if (routeWorkspaceKey(data) === "cancel") finish();
+          const key = routeWorkspaceKey(data);
+          if (key === "cancel") finish();
+          if (key === "sidebar") {
+            sidebarOpen = toggleSidebar(sidebarOpen, process.stdout.columns || columns);
+            paint();
+          }
         });
-        const width = process.stdout.columns || columns;
-        engine.setFrame(renderWorkspace(previewModel(width, "Limited")));
+        paint();
       })
       .catch(() => {
         finish();
@@ -102,7 +112,7 @@ export function followControlPlane(
   });
 }
 
-function previewModel(columns: number, badge: SecurityBadge): WorkspaceModel {
+function previewModel(columns: number, badge: SecurityBadge, sidebarOpen = false): WorkspaceModel {
   return {
     columns,
     theme: resolveTheme({ requested: "dark" }),
@@ -131,5 +141,14 @@ function previewModel(columns: number, badge: SecurityBadge): WorkspaceModel {
     ],
     todos: [{ mark: "▸", text: "Check pool release" }],
     input: "",
+    sidebar: {
+      open: sidebarOpen,
+      slotsUsed: 1,
+      slotsMax: 2,
+      spawnsLeft: "4/4",
+      branches: [],
+      ledger: [],
+      todos: [{ mark: "▸", text: "Check pool release" }],
+    },
   };
 }

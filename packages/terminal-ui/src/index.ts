@@ -34,6 +34,9 @@ export type {
   LedgerBadge,
   OverlayModel,
   SecurityBadge,
+  SidebarBranch,
+  SidebarLedgerLine,
+  SidebarModel,
   ThinkingLabel,
   TodoLine,
   TranscriptEntry,
@@ -47,6 +50,10 @@ export {
   renderContextPanel,
   renderOverlay,
   renderWorkspace,
+  SIDEBAR_MIN_COLUMNS,
+  SIDEBAR_WIDTH,
+  sidebarVisible,
+  toggleSidebar,
 } from "./layout.js";
 export { containsAnsi, paint } from "./paint.js";
 export type {

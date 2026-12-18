@@ -10,4 +10,9 @@ Isolation rules:
 - The runner refuses to start a formal gate when the pre-registration document is missing, or when a fixture id exists in both trees.
 - Three repeats of one task stay attached to that task id. Statistics use `N = number of tasks`.
 
-Phase 0 does not ship a runner.
+## S0 scripts
+
+- `g2-power.ts` implements `N = max(40, ceil((z_{1-α}+z_{1-β})^2 · s_d^2 / Δ^2))`. With no `s_d` argument it reports that the sample size is not frozen.
+- `s0-conditions.ts` replays conditions A (single agent read), B′ (brief-only handoff, no ledger write), and E′ (read-only capsule, whole-line check, rule engine). It reports the full task list and the gate-admitted subset. It does not call a model, and it does not fill quality scores.
+
+The draft protocol is `eval/s0-preregistration-DRAFT.md`. It is not frozen.

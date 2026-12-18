@@ -1,0 +1,22 @@
+{
+  "id": "s0-distractor-logs",
+  "repository": "synthetic-s0-distractor",
+  "public": false,
+  "distractor": true,
+  "userIntent": true,
+  "l0": "Find the engine and ignore the log dump.",
+  "brief": "The log file is a distractor. Read config only.",
+  "readSet": ["config/**"],
+  "criticalScope": [],
+  "window": 160000,
+  "files": {
+    "config/db.yaml": "# primary connection engine\nengine: postgres\n",
+    "logs/noise.txt": "ERROR unrelated timeout in the frontend cache\n"
+  },
+  "quote": {
+    "path": "config/db.yaml",
+    "start": 2,
+    "end": 2,
+    "text": "engine: postgres"
+  }
+}

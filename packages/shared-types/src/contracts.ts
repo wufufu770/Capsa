@@ -212,6 +212,11 @@ export interface QuoteVerifyResult {
   readonly startLine: number;
   readonly endLine: number;
   readonly status: QuoteVerifyStatus;
+  /**
+   * Exact snapshot bytes for a matched range.
+   * Omitted for refuted, invalid, and redacted rows so a miss is not a 1-bit oracle.
+   */
+  readonly linesText?: string;
 }
 
 export interface SandboxBackend {

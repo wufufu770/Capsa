@@ -21,6 +21,7 @@ export {
   evaluateFilesystem,
   evaluateNetwork,
   evaluateProcess,
+  globMatch,
   isDestructiveCommand,
   loadLayeredPolicy,
   PolicyError,

@@ -41,6 +41,45 @@ export function renderContextPanel(model: ContextPanelModel, columns: number): s
   return renderContextText(model).map((line) => fit(line, columns));
 }
 
+export const SIDEBAR_MIN_COLUMNS = 120;
+export const SIDEBAR_WIDTH = 32;
+
+export interface SidebarBranch {
+  readonly id: string;
+  readonly mode: string;
+  readonly tokensLabel: string;
+  readonly readSet: string;
+  readonly age: string;
+  readonly status: string;
+}
+
+export interface SidebarLedgerLine {
+  readonly trust: "D" | "F";
+  readonly itemId: string;
+  readonly text: string;
+  readonly badge?: "observation" | "assertion";
+}
+
+export interface SidebarModel {
+  readonly open: boolean;
+  readonly slotsUsed: number;
+  readonly slotsMax: number;
+  readonly spawnsLeft: string;
+  readonly branches: readonly SidebarBranch[];
+  readonly ledger: readonly SidebarLedgerLine[];
+  readonly todos: readonly TodoLine[];
+}
+
+export function sidebarVisible(columns: number, open: boolean): boolean {
+  return open && columns >= SIDEBAR_MIN_COLUMNS;
+}
+
+/** Ctrl+B. Below 120 columns the sidebar stays closed. */
+export function toggleSidebar(open: boolean, columns: number): boolean {
+  if (columns < SIDEBAR_MIN_COLUMNS) return false;
+  return !open;
+}
+
 export interface WorkspaceModel {
   readonly columns: number;
   readonly theme: ResolvedTheme;
@@ -61,6 +100,7 @@ export interface WorkspaceModel {
   readonly approval?: ApprovalModel;
   readonly overlay?: OverlayModel;
   readonly contextPanel?: ContextPanelModel;
+  readonly sidebar?: SidebarModel;
 }
 
 export function headroomBand(used: number): "green" | "yellow" | "orange" | "red" {
@@ -76,6 +116,13 @@ export function headroomBar(used: number, cells = 10): string {
 }
 
 export function renderWorkspace(model: WorkspaceModel): string[] {
+  if (model.sidebar && sidebarVisible(model.columns, model.sidebar.open)) {
+    return renderWide(model, model.sidebar);
+  }
+  return renderNarrow(model);
+}
+
+function renderNarrow(model: WorkspaceModel): string[] {
   const columns = model.columns;
   const compact = columns < 80;
   const lines: string[] = [];
@@ -157,6 +204,103 @@ export function renderOverlay(model: OverlayModel, columns: number): string[] {
     fit(`  ${model.hint}`, columns),
   ];
   return lines;
+}
+
+function renderWide(model: WorkspaceModel, sidebar: SidebarModel): string[] {
+  const mainWidth = model.columns - SIDEBAR_WIDTH;
+  const lines: string[] = [];
+  lines.push(statusBar(model, false));
+  lines.push(joinColumns(rule(mainWidth), sideRule("┬"), mainWidth));
+  const main = columnBody(model, mainWidth, false);
+  const side = sidebarLines(sidebar);
+  const height = Math.max(main.length, side.length);
+  for (let index = 0; index < height; index += 1) {
+    lines.push(joinColumns(main[index] ?? "", side[index] ?? sidePad(), mainWidth));
+  }
+  lines.push(joinColumns(rule(mainWidth), sideRule("┴"), mainWidth));
+  lines.push(inputBar(model, false));
+  lines.push(fit(` › ${model.input}`, model.columns));
+  lines.push(
+    fit(
+      "   Shift+Tab mode · Ctrl+O fold · Ctrl+K commands · Esc steer · Ctrl+B hide sidebar",
+      model.columns,
+    ),
+  );
+  return lines;
+}
+
+function columnBody(model: WorkspaceModel, columns: number, showTodos: boolean): string[] {
+  const lines: string[] = [];
+  lines.push(fit("", columns));
+  if (showTodos && model.todos.length > 0) {
+    const active = model.todos.find((todo) => todo.mark === "▸") ?? model.todos[0];
+    const done = model.todos.filter((todo) => todo.mark === "✓").length;
+    if (active)
+      lines.push(fit(` ${active.mark} ${done}/${model.todos.length} ${active.text}`, columns));
+  }
+  for (const entry of model.transcript) {
+    lines.push(fit(` ${entry.role}`, columns));
+    if (entry.thought) lines.push(fit(` ${entry.thought}`, columns));
+    for (const tool of entry.tools ?? []) lines.push(fit(` ${tool}`, columns));
+    for (const row of wrap(entry.text, Math.max(1, columns - 2))) {
+      lines.push(fit(`  ${row}`, columns));
+    }
+    if (entry.paste) {
+      lines.push(
+        fit(`  [L3 paste · ${entry.paste.lines} lines · ${entry.paste.artifactId}]`, columns),
+      );
+    }
+    lines.push(fit("", columns));
+  }
+  if (model.ledger && model.ledger.length > 0) {
+    lines.push(fit(" Ledger", columns));
+    for (const item of model.ledger) lines.push(fit(`  ${ledgerBadgeLine(item)}`, columns));
+    lines.push(fit("", columns));
+  }
+  if (model.approval) lines.push(...renderApproval(model.approval, model.theme, columns));
+  if (model.contextPanel) lines.push(...renderContextPanel(model.contextPanel, columns));
+  if (model.overlay) lines.push(...renderOverlay(model.overlay, columns));
+  return lines;
+}
+
+function sidebarLines(sidebar: SidebarModel): string[] {
+  const lines = [sideText(`BRANCHES         slots ${sidebar.slotsUsed}/${sidebar.slotsMax}`)];
+  if (sidebar.branches.length === 0) lines.push(sideText("  no active branch"));
+  for (const branch of sidebar.branches) {
+    lines.push(sideText(`● ${branch.id} ${branch.mode} · ${branch.tokensLabel}`));
+    lines.push(sideText(`  ${branch.readSet} · ${branch.age} · ${branch.status}`));
+  }
+  lines.push(sideText(`  spawns left: ${sidebar.spawnsLeft}`));
+  lines.push(sideText(""));
+  lines.push(sideText("LEDGER (/review)"));
+  if (sidebar.ledger.length === 0) lines.push(sideText("  (empty)"));
+  for (const item of sidebar.ledger) {
+    const badge = item.badge ? ` ${factBadge(item.badge)}` : "";
+    lines.push(sideText(`${item.trust} ${item.itemId}${badge} ${item.text}`));
+  }
+  lines.push(sideText(""));
+  lines.push(sideText("PLAN / TODO"));
+  if (sidebar.todos.length === 0) lines.push(sideText("  (empty)"));
+  sidebar.todos.forEach((todo, index) => {
+    lines.push(sideText(`${todo.mark} ${index + 1}. ${todo.text}`));
+  });
+  return lines;
+}
+
+function sideText(text: string): string {
+  return fit(`│ ${text}`, SIDEBAR_WIDTH);
+}
+
+function sidePad(): string {
+  return fit("│", SIDEBAR_WIDTH);
+}
+
+function sideRule(joint: "┬" | "┴"): string {
+  return fit(`${joint}${"─".repeat(SIDEBAR_WIDTH - 1)}`, SIDEBAR_WIDTH);
+}
+
+function joinColumns(left: string, right: string, mainWidth: number): string {
+  return fit(left, mainWidth) + right;
 }
 
 function statusBar(model: WorkspaceModel, compact: boolean): string {

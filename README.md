@@ -2,7 +2,7 @@
 
 Context-First Secure Agent Harness. The command is `capsa`.
 
-Phase 1 is the headless secure core. Phase 2 adds the interactive terminal workspace: plan mode, sessions, model and thinking controls, and `capsa connect`. Phase 3 adds trust-channel separation, the ledger, evidence pins, provenance, bounded compaction, `/context`, and hash-pinned `CAPSA.md` / `AGENTS.md` guidance.
+Phase 1 is the headless secure core. Phase 2 adds the interactive terminal workspace: plan mode, sessions, model and thinking controls, and `capsa connect`. Phase 3 adds trust-channel separation, the ledger, evidence pins, provenance, bounded compaction, `/context`, and hash-pinned `CAPSA.md` / `AGENTS.md` guidance. Phase 4 adds the read-only fork-join path and the wide sidebar (`Ctrl+B` at 120 columns or more).
 
 The normative document is [`docs/Capsa-v1.1-工程规范.md`](docs/Capsa-v1.1-工程规范.md) (v1.1-spec, 2026-12-18).
 
@@ -34,7 +34,7 @@ packages/gateway          egress check and recovery classification
 packages/agent-core       loop boundary
 packages/interactive      instruction-file boundary
 packages/terminal-ui      tokens and rendering-engine adapter interface
-packages/fork-join        delegation boundary (unwired)
+packages/fork-join        read-only fork-join (gate, capsule, slots, handoff)
 packages/harness-adapters adapter boundary (no external adapter yet)
 configs/                  example policy, models, mcp, and ui files
 docs/                     architecture, security, terminal, adapters, ADRs

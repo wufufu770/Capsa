@@ -1,0 +1,21 @@
+{
+  "id": "s0-pool-timeout",
+  "repository": "synthetic-s0-pool",
+  "public": false,
+  "distractor": false,
+  "userIntent": true,
+  "l0": "Find the configured database engine. Read only.",
+  "brief": "Read config/db.yaml and report the engine line.",
+  "readSet": ["config/**"],
+  "criticalScope": [],
+  "window": 160000,
+  "files": {
+    "config/db.yaml": "# primary connection engine\nengine: postgres\n"
+  },
+  "quote": {
+    "path": "config/db.yaml",
+    "start": 2,
+    "end": 2,
+    "text": "engine: postgres"
+  }
+}

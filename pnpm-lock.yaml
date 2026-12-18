@@ -26,6 +26,9 @@ importers:
       '@capsa/agent-core':
         specifier: workspace:*
         version: link:../../packages/agent-core
+      '@capsa/fork-join':
+        specifier: workspace:*
+        version: link:../../packages/fork-join
       '@capsa/gateway':
         specifier: workspace:*
         version: link:../../packages/gateway
@@ -82,9 +85,18 @@ importers:
 
   packages/fork-join:
     dependencies:
+      '@capsa/gateway':
+        specifier: workspace:*
+        version: link:../gateway
+      '@capsa/security-kernel':
+        specifier: workspace:*
+        version: link:../security-kernel
       '@capsa/shared-types':
         specifier: workspace:*
         version: link:../shared-types
+      '@capsa/state-store':
+        specifier: workspace:*
+        version: link:../state-store
 
   packages/gateway:
     dependencies:

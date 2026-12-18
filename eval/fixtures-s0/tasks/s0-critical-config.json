@@ -1,0 +1,21 @@
+{
+  "id": "s0-critical-config",
+  "repository": "synthetic-s0-critical",
+  "public": false,
+  "distractor": false,
+  "userIntent": true,
+  "l0": "Read the engine line. Treat config as critical.",
+  "brief": "Config is in the critical scope.",
+  "readSet": ["config/**"],
+  "criticalScope": ["config/**"],
+  "window": 160000,
+  "files": {
+    "config/db.yaml": "# primary connection engine\nengine: postgres\n"
+  },
+  "quote": {
+    "path": "config/db.yaml",
+    "start": 2,
+    "end": 2,
+    "text": "engine: postgres"
+  }
+}

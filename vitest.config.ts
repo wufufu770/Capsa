@@ -25,6 +25,7 @@ export default defineConfig({
       "@capsa/interactive": `${root}packages/interactive/src/index.ts`,
       "@capsa/cli": `${root}apps/cli/src/index.ts`,
       "@capsa/terminal": `${root}apps/terminal/src/index.ts`,
+      "@capsa/fork-join": `${root}packages/fork-join/src/index.ts`,
     },
   },
   ssr: {

@@ -18,7 +18,8 @@
       "@capsa/terminal-ui": ["packages/terminal-ui/src/index.ts"],
       "@capsa/interactive": ["packages/interactive/src/index.ts"],
       "@capsa/cli": ["apps/cli/src/index.ts"],
-      "@capsa/terminal": ["apps/terminal/src/index.ts"]
+      "@capsa/terminal": ["apps/terminal/src/index.ts"],
+      "@capsa/fork-join": ["packages/fork-join/src/index.ts"]
     }
   },
   "include": ["./**/*.ts"]
