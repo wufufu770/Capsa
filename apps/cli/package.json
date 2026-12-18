@@ -1,0 +1,28 @@
+{
+  "name": "@capsa/cli",
+  "version": "0.0.0-phase0",
+  "private": true,
+  "type": "module",
+  "description": "capsa command-line entry point.",
+  "license": "UNLICENSED",
+  "bin": {
+    "capsa": "./dist/bin.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "dependencies": {
+    "@capsa/shared-types": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "^22.19.3"
+  }
+}

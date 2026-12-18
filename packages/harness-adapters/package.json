@@ -1,0 +1,23 @@
+{
+  "name": "@capsa/harness-adapters",
+  "version": "0.0.0-phase0",
+  "private": true,
+  "type": "module",
+  "description": "Capsa adapter boundary. External adapters are not shipped in Phase 0.",
+  "license": "UNLICENSED",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "sideEffects": false,
+  "dependencies": {
+    "@capsa/shared-types": "workspace:*"
+  }
+}

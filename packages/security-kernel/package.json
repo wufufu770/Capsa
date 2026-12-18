@@ -1,0 +1,26 @@
+{
+  "name": "@capsa/security-kernel",
+  "version": "0.0.0-phase0",
+  "private": true,
+  "type": "module",
+  "description": "Capsa security-kernel skeleton: honest sandbox capability probe and Linux Strong matrix scaffold.",
+  "license": "UNLICENSED",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "sideEffects": false,
+  "dependencies": {
+    "@capsa/shared-types": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "^22.19.3"
+  }
+}

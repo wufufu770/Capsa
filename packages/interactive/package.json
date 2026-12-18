@@ -1,0 +1,23 @@
+{
+  "name": "@capsa/interactive",
+  "version": "0.0.0-phase0",
+  "private": true,
+  "type": "module",
+  "description": "Capsa interactive boundary for instruction files, plan mode, and session commands.",
+  "license": "UNLICENSED",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "sideEffects": false,
+  "dependencies": {
+    "@capsa/shared-types": "workspace:*"
+  }
+}

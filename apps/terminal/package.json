@@ -1,0 +1,26 @@
+{
+  "name": "@capsa/terminal",
+  "version": "0.0.0-phase0",
+  "private": true,
+  "type": "module",
+  "description": "Entry point for the Capsa interactive terminal workspace.",
+  "license": "UNLICENSED",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "dependencies": {
+    "@capsa/shared-types": "workspace:*",
+    "@capsa/terminal-ui": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "^22.19.3"
+  }
+}

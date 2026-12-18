@@ -1,0 +1,11 @@
+# Example MCP registry for ~/.config/capsa/mcp.yaml (§9.1).
+# The authority file lives in the user config directory. A workspace cannot register a server.
+# pin_sha256 is a placeholder. A real pin is the hash of the reviewed executable or package.
+
+mcp_servers:
+  - id: postgres_readonly
+    command: ["npx", "-y", "@modelcontextprotocol/server-postgres"]
+    pin_sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    enabled: false
+    sandbox: { network: ["127.0.0.1:5432"], filesystem: "none" }
+    health_check_timeout_ms: 3000

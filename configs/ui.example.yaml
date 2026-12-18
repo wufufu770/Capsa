@@ -1,0 +1,42 @@
+# Example theme file for ~/.config/capsa/ui.yaml (§10.2).
+# Phase 0 does not load this file. CAPSA_THEME overrides theme.
+# A set NO_COLOR variable disables color escapes, including an empty value.
+
+ui:
+  schema_version: 1
+  theme: auto
+  mark: "◤"
+  accent:
+    dark: "#4FB3A9"
+    light: "#1F7A72"
+  tokens:
+    fg.primary:
+      dark: "#E6EDF3"
+      light: "#1F2328"
+    fg.secondary:
+      dark: "#8B949E"
+      light: "#57606A"
+    fg.muted:
+      dark: "#484F58"
+      light: "#9CA3AF"
+    accent.brand:
+      dark: "#4FB3A9"
+      light: "#1F7A72"
+    accent.plan:
+      dark: "#A371F7"
+      light: "#8250DF"
+    sem.ok:
+      dark: "#3FB950"
+      light: "#1A7F37"
+    sem.warn:
+      dark: "#D29922"
+      light: "#9A6700"
+    sem.orange:
+      dark: "#DB6D28"
+      light: "#BC4C00"
+    sem.danger:
+      dark: "#F85149"
+      light: "#CF222E"
+    surface.subtle:
+      dark: "#161B22"
+      light: "#F6F8FA"

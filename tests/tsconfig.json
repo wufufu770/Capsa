@@ -1,0 +1,23 @@
+{
+  "extends": "../tsconfig.base.json",
+  "compilerOptions": {
+    "composite": false,
+    "declaration": false,
+    "declarationMap": false,
+    "incremental": false,
+    "noEmit": true,
+    "rootDir": "..",
+    "baseUrl": "..",
+    "types": ["node"],
+    "paths": {
+      "@capsa/shared-types": ["packages/shared-types/src/index.ts"],
+      "@capsa/state-store": ["packages/state-store/src/index.ts"],
+      "@capsa/security-kernel": ["packages/security-kernel/src/index.ts"],
+      "@capsa/gateway": ["packages/gateway/src/index.ts"],
+      "@capsa/terminal-ui": ["packages/terminal-ui/src/index.ts"],
+      "@capsa/cli": ["apps/cli/src/index.ts"],
+      "@capsa/terminal": ["apps/terminal/src/index.ts"]
+    }
+  },
+  "include": ["./**/*.ts"]
+}

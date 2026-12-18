@@ -1,0 +1,23 @@
+{
+  "name": "@capsa/shared-types",
+  "version": "0.0.0-phase0",
+  "private": true,
+  "type": "module",
+  "description": "Capsa core unions, errors, state machine, taint rules, and gateway contracts.",
+  "license": "UNLICENSED",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "sideEffects": false,
+  "devDependencies": {
+    "@types/node": "^22.19.3"
+  }
+}

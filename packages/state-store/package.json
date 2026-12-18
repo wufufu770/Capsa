@@ -1,0 +1,29 @@
+{
+  "name": "@capsa/state-store",
+  "version": "0.0.0-phase0",
+  "private": true,
+  "type": "module",
+  "description": "Capsa single-writer SQLite store, SQL migrations, single-track CAS, and flock workspace lock.",
+  "license": "UNLICENSED",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist",
+    "migrations"
+  ],
+  "sideEffects": false,
+  "dependencies": {
+    "@capsa/shared-types": "workspace:*",
+    "better-sqlite3": "^12.5.0"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "9.6.0",
+    "@types/node": "^22.19.3"
+  }
+}
