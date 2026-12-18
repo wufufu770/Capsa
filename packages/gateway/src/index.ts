@@ -4,27 +4,22 @@ import {
   type EgressClass,
   type IdempotencyClass,
   type PendingRecoveryPlan,
-  PHASE0,
-  Phase0BoundaryError,
   recoveryActionFor,
   type TaintLevel,
-  type ToolGateway,
 } from "@capsa/shared-types";
 
 export const GATEWAY = {
   packageId: "@capsa/gateway",
-  phase: PHASE0,
+  phase: "phase1",
   product: CAPSA_PRODUCT.name,
 } as const;
 
 export { assertTaintFitsEgress, recoveryActionFor };
 
-/** Pure egress ceiling check used by the future Model Gateway. This does not contact a provider. */
 export function gateModelEgress(input: { taintLevel: TaintLevel; egressClass: EgressClass }): void {
   assertTaintFitsEgress(input);
 }
 
-/** Classify one `pending_exec` row. This does not retry the tool. */
 export function planRecovery(input: {
   callId: string;
   idempotencyKey: string;
@@ -40,14 +35,16 @@ export function planRecovery(input: {
   };
 }
 
-/** Placeholder that refuses calls. It is not a Tool Gateway implementation. */
-export function unimplementedToolGateway(): ToolGateway {
-  return {
-    async invoke() {
-      throw new Phase0BoundaryError("ToolGateway.invoke");
-    },
-    async recoverPendingExecutions() {
-      throw new Phase0BoundaryError("ToolGateway.recoverPendingExecutions");
-    },
-  };
-}
+export type { BudgetLimits, ModelGatewayOptions } from "./model-gateway.js";
+export { BudgetExhaustedError, SqliteModelGateway } from "./model-gateway.js";
+export type { MockStep, ModelProvider, ProviderEvent, ProviderMessage } from "./providers.js";
+export {
+  anthropicProvider,
+  MockModelProvider,
+  openAiProvider,
+  ProviderRequestError,
+  retryAfterMs,
+} from "./providers.js";
+export { redactSecrets } from "./redact.js";
+export type { ToolGatewayOptions, ToolTextResult } from "./tool-gateway.js";
+export { SqliteToolGateway } from "./tool-gateway.js";

@@ -2,7 +2,6 @@ import {
   CAPSA_PRODUCT,
   type ExecRequest,
   type ExecResult,
-  PHASE0,
   type QuoteVerifyRequest,
   type QuoteVerifyResult,
   type SandboxBackend,
@@ -22,7 +21,7 @@ import {
 
 export const SECURITY_KERNEL = {
   packageId: "@capsa/security-kernel",
-  phase: PHASE0,
+  phase: "phase1",
   product: CAPSA_PRODUCT.name,
 } as const;
 

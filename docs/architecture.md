@@ -22,18 +22,18 @@ State（SQLite 12 表，单写者；单轨 CAS）
 
 ## Phase 0 已经落地的部分
 
-| 模块         | 位置                                                | 行为                                                                                                                                     |
-| ------------ | --------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| 类型与状态机 | `packages/shared-types`                             | `TrustClass`、`TaintLevel`、`EgressClass`、`IdempotencyClass`、`SecurityBadge`、`TaskStatus`；非法迁移抛出 `InvalidStateTransitionError` |
-| 污点         | `packages/shared-types`，由 `packages/gateway` 调用 | 单调取最高污点；`local` / `private_enterprise` / `public_cloud` 三级上限；超出则 `TaintBlockedError`                                     |
-| 幂等分类     | `packages/shared-types`                             | `pure_read` 可重试；`locally_idempotent` 先核验本地；`externally_idempotent` 带远端键；`non_idempotent` 必须人工裁决                     |
-| 状态库       | `packages/state-store`                              | `migrations/0001_initial.sql` 即 §11.3 的可执行 DDL。升级前 `VACUUM INTO`，失败则用该备份覆盖数据库                                      |
-| CAS          | `packages/state-store`                              | `sha256/ab/<rest>`，临时文件、`fsync`、`rename`，再读回校验                                                                              |
-| 工作区锁     | `packages/state-store`                              | `realpath` + `(dev, ino)` 作为锁键，内核 `flock`。锁文件放在控制面目录，不放进工作区                                                     |
-| 沙箱探针     | `packages/security-kernel`                          | 读取宿主上的 bwrap、seccomp、Landlock、cgroup v2、user namespace。`level` 固定为 `none`，因为执行路径未实现                              |
-| 命令         | `apps/cli`                                          | `--help`、`--version`，以及 `run` / `resume` / `undo` / `status` / `connect` 的注册                                                      |
-| 工作台入口   | `apps/terminal`                                     | 打印一行 `◤ capsa` 后退出，不改终端模式                                                                                                  |
-| 渲染边界     | `packages/terminal-ui/src/engine`                   | 业务代码只依赖内部接口。锁定 `@earendil-works/pi-tui@1.10.0`，备选 `ink` 8。Phase 0 不加载引擎                                           |
+| 模块         | 位置                                                | 行为                                                                                                                                                     |
+| ------------ | --------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 类型与状态机 | `packages/shared-types`                             | `TrustClass`、`TaintLevel`、`EgressClass`、`IdempotencyClass`、`SecurityBadge`、`TaskStatus`；非法迁移抛出 `InvalidStateTransitionError`                 |
+| 污点         | `packages/shared-types`，由 `packages/gateway` 调用 | 单调取最高污点；`local` / `private_enterprise` / `public_cloud` 三级上限；超出则 `TaintBlockedError`                                                     |
+| 幂等分类     | `packages/shared-types`                             | `pure_read` 可重试；`locally_idempotent` 先核验本地；`externally_idempotent` 带远端键；`non_idempotent` 必须人工裁决                                     |
+| 状态库       | `packages/state-store`                              | `migrations/0001_initial.sql` 即 §11.3 的可执行 DDL。升级前 `VACUUM INTO`，失败则用该备份覆盖数据库                                                      |
+| CAS          | `packages/state-store`                              | `sha256/ab/<rest>`，临时文件、`fsync`、`rename`，再读回校验                                                                                              |
+| 工作区锁     | `packages/state-store`                              | `realpath` + `(dev, ino)` 作为锁键，内核 `flock`。锁文件放在控制面目录，不放进工作区                                                                     |
+| 沙箱         | `packages/security-kernel`                          | Linux 上用 bwrap、seccomp、Landlock 与 cgroup v2 执行。`level` 只有在活体探针通过时才是 `strong`，徽章才是 `Native Secure`；否则拒绝执行并标为 `Limited` |
+| 命令         | `apps/cli`                                          | `--help`、`--version`，以及 `run` / `resume` / `undo` / `status` / `connect` 的注册                                                                      |
+| 工作台入口   | `apps/terminal`                                     | 打印一行 `◤ capsa` 后退出，不改终端模式                                                                                                                  |
+| 渲染边界     | `packages/terminal-ui/src/engine`                   | 业务代码只依赖内部接口。锁定 `@earendil-works/pi-tui@1.10.0`，备选 `ink` 8。Phase 0 不加载引擎                                                           |
 
 ## 状态机
 
@@ -47,4 +47,4 @@ State（SQLite 12 表，单写者；单轨 CAS）
 
 ## 明确不做
 
-Phase 0 不调用模型，不执行工具，不加载 Policy，不写 Keychain，不跑 §7.5 的六项沙箱用例。那些用例的名称、机制和通过条件记在 `LINUX_STRONG_MATRIX`，状态是 `not_run`。
+Phase 1 会跑 §7.5 的六项沙箱用例。宿主缺少 bwrap、seccomp、Landlock 或 cgroup v2 时，这些用例按 fail-closed 记为失败，而不是假装通过。Keychain 与交互式工作台仍不在这一阶段。

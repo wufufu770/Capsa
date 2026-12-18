@@ -32,6 +32,18 @@ export class StateStore {
 
   constructor(private readonly db: SqliteHandle) {}
 
+  /**
+   * Single-writer immediate transaction. Callers serialize here;
+   * there is no optimistic retry loop.
+   */
+  immediate<T>(fn: (db: SqliteHandle) => T): Promise<T> {
+    return this.enqueue(() => {
+      const db = this.db;
+      const run = db.transaction(() => fn(db));
+      return run.immediate();
+    });
+  }
+
   enqueue<T>(fn: () => T | Promise<T>): Promise<T> {
     this.assertOpen();
     const run = this.chain.then(() => fn());

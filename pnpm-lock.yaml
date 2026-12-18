@@ -19,10 +19,16 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^3.2.4
-        version: 3.2.7(@types/node@22.20.8)
+        version: 3.2.7(@types/node@22.20.8)(yaml@2.8.2)
 
   apps/cli:
     dependencies:
+      '@capsa/agent-core':
+        specifier: workspace:*
+        version: link:../../packages/agent-core
+      '@capsa/gateway':
+        specifier: workspace:*
+        version: link:../../packages/gateway
       '@capsa/shared-types':
         specifier: workspace:*
         version: link:../../packages/shared-types
@@ -46,9 +52,18 @@ importers:
 
   packages/agent-core:
     dependencies:
+      '@capsa/gateway':
+        specifier: workspace:*
+        version: link:../gateway
+      '@capsa/security-kernel':
+        specifier: workspace:*
+        version: link:../security-kernel
       '@capsa/shared-types':
         specifier: workspace:*
         version: link:../shared-types
+      '@capsa/state-store':
+        specifier: workspace:*
+        version: link:../state-store
 
   packages/fork-join:
     dependencies:
@@ -58,9 +73,15 @@ importers:
 
   packages/gateway:
     dependencies:
+      '@capsa/security-kernel':
+        specifier: workspace:*
+        version: link:../security-kernel
       '@capsa/shared-types':
         specifier: workspace:*
         version: link:../shared-types
+      '@capsa/state-store':
+        specifier: workspace:*
+        version: link:../state-store
 
   packages/harness-adapters:
     dependencies:
@@ -79,6 +100,9 @@ importers:
       '@capsa/shared-types':
         specifier: workspace:*
         version: link:../shared-types
+      yaml:
+        specifier: 2.8.2
+        version: 2.8.2
     devDependencies:
       '@types/node':
         specifier: ^22.19.3
@@ -907,6 +931,11 @@ packages:
   wrappy@1.0.2:
     resolution: {integrity: sha512-l4Sp/DRseor9wL6EvV2+TuQn63dMkPjZ/sp9XkghTEbV9KlPS1xUsZ3u7/IQO4wxtcFB4bgpQPRcR3QCvezPcQ==}
 
+  yaml@2.8.2:
+    resolution: {integrity: sha512-mplynKqc1C2hTVYxd0PU2xQAc22TI1vShAYGksCCfxbn/dFwnHTNi1bvYsBTkhdUNtGIf5xNOg938rrSSYvS9A==}
+    engines: {node: '>= 14.6'}
+    hasBin: true
+
 snapshots:
 
   '@biomejs/biome@2.6.11':
@@ -1141,13 +1170,13 @@ snapshots:
       chai: 5.3.3
       tinyrainbow: 2.0.0
 
-  '@vitest/mocker@3.2.7(vite@7.3.8(@types/node@22.20.8))':
+  '@vitest/mocker@3.2.7(vite@7.3.8(@types/node@22.20.8)(yaml@2.8.2))':
     dependencies:
       '@vitest/spy': 3.2.7
       estree-walker: 3.0.3
       magic-string: 0.30.21
     optionalDependencies:
-      vite: 7.3.8(@types/node@22.20.8)
+      vite: 7.3.8(@types/node@22.20.8)(yaml@2.8.2)
 
   '@vitest/pretty-format@3.2.7':
     dependencies:
@@ -1474,13 +1503,13 @@ snapshots:
 
   util-deprecate@1.0.2: {}
 
-  vite-node@3.2.4(@types/node@22.20.8):
+  vite-node@3.2.4(@types/node@22.20.8)(yaml@2.8.2):
     dependencies:
       cac: 6.7.14
       debug: 4.4.3
       es-module-lexer: 1.7.0
       pathe: 2.0.3
-      vite: 7.3.8(@types/node@22.20.8)
+      vite: 7.3.8(@types/node@22.20.8)(yaml@2.8.2)
     transitivePeerDependencies:
       - '@types/node'
       - jiti
@@ -1495,7 +1524,7 @@ snapshots:
       - tsx
       - yaml
 
-  vite@7.3.8(@types/node@22.20.8):
+  vite@7.3.8(@types/node@22.20.8)(yaml@2.8.2):
     dependencies:
       esbuild: 0.28.2
       fdir: 6.5.0(picomatch@4.0.7)
@@ -1506,12 +1535,13 @@ snapshots:
     optionalDependencies:
       '@types/node': 22.20.8
       fsevents: 2.3.3
+      yaml: 2.8.2
 
-  vitest@3.2.7(@types/node@22.20.8):
+  vitest@3.2.7(@types/node@22.20.8)(yaml@2.8.2):
     dependencies:
       '@types/chai': 5.2.3
       '@vitest/expect': 3.2.7
-      '@vitest/mocker': 3.2.7(vite@7.3.8(@types/node@22.20.8))
+      '@vitest/mocker': 3.2.7(vite@7.3.8(@types/node@22.20.8)(yaml@2.8.2))
       '@vitest/pretty-format': 3.2.7
       '@vitest/runner': 3.2.7
       '@vitest/snapshot': 3.2.7
@@ -1529,8 +1559,8 @@ snapshots:
       tinyglobby: 0.2.17
       tinypool: 1.1.1
       tinyrainbow: 2.0.0
-      vite: 7.3.8(@types/node@22.20.8)
-      vite-node: 3.2.4(@types/node@22.20.8)
+      vite: 7.3.8(@types/node@22.20.8)(yaml@2.8.2)
+      vite-node: 3.2.4(@types/node@22.20.8)(yaml@2.8.2)
       why-is-node-running: 2.3.0
     optionalDependencies:
       '@types/node': 22.20.8
@@ -1554,3 +1584,5 @@ snapshots:
       stackback: 0.0.2
 
   wrappy@1.0.2: {}
+
+  yaml@2.8.2: {}

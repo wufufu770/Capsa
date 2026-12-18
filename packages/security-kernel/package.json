@@ -1,9 +1,9 @@
 {
   "name": "@capsa/security-kernel",
-  "version": "0.0.0-phase0",
+  "version": "0.1.0-phase1",
   "private": true,
   "type": "module",
-  "description": "Capsa security-kernel skeleton: honest sandbox capability probe and Linux Strong matrix scaffold.",
+  "description": "Capsa security kernel: layered policy, approval grants, hash-chained audit, hardened git, and the Linux Strong sandbox.",
   "license": "UNLICENSED",
   "exports": {
     ".": {
@@ -18,7 +18,8 @@
   ],
   "sideEffects": false,
   "dependencies": {
-    "@capsa/shared-types": "workspace:*"
+    "@capsa/shared-types": "workspace:*",
+    "yaml": "2.8.2"
   },
   "devDependencies": {
     "@types/node": "^22.19.3"

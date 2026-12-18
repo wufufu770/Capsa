@@ -40,6 +40,7 @@ export interface ToolExecContext {
   readonly mode: ExecutionMode;
   readonly signal: AbortSignal;
   readonly taint: TaintMetadata;
+  readonly idempotencyKey: string;
 }
 
 export interface ToolDefinition<TArgs = Record<string, unknown>, TOut = unknown> {
@@ -73,6 +74,7 @@ export interface ToolCallOutcome {
   readonly taintLevel: TaintLevel;
   readonly denyReason?: string;
   readonly resultArtifactId?: string;
+  readonly outputText?: string;
 }
 
 export interface PendingRecoveryPlan {
@@ -121,9 +123,17 @@ export interface ModelCompletionRequest {
   readonly signal: AbortSignal;
 }
 
+export interface ModelToolCall {
+  readonly id: string;
+  readonly name: string;
+  readonly arguments: Record<string, unknown>;
+}
+
 export interface ModelResponse {
   readonly message: TaintedMessage;
   readonly usage: ModelUsage;
+  readonly toolCalls?: readonly ModelToolCall[];
+  readonly stopReason?: "end_turn" | "tool_use" | "length" | "interrupted";
 }
 
 export interface ModelGateway {
@@ -148,6 +158,10 @@ export interface SandboxSpec {
   readonly mode: ExecutionMode;
   readonly readOnly: boolean;
   readonly maxOutputBytes: number;
+  /** Default deny. `allow` shares the host network namespace. */
+  readonly network?: "deny" | "allow";
+  /** Paths hidden from the mount when the provider is not local. */
+  readonly restrictedPaths?: readonly string[];
 }
 
 export interface SandboxHandle {
@@ -161,6 +175,9 @@ export interface ExecRequest {
   readonly cwd: string;
   readonly timeoutMs: number;
   readonly maxOutputBytes: number;
+  readonly stdin?: Uint8Array;
+  readonly env?: Readonly<Record<string, string>>;
+  readonly signal?: AbortSignal;
 }
 
 export interface ExecResult {

@@ -2,7 +2,7 @@
 
 Context-First Secure Agent Harness. The command is `capsa`.
 
-This repository is the **Phase 0 engineering skeleton**: frozen contracts, the executable 12-table SQLite schema, and package boundaries. It does not enforce a sandbox, call a model, or open an interactive terminal workspace.
+Phase 1 is the headless secure core: one agent loop, both gateways, layered policy, hash-chained audit, and the Linux Strong sandbox. The interactive terminal workspace is still a later phase.
 
 The normative document is [`docs/Capsa-v1.1-工程规范.md`](docs/Capsa-v1.1-工程规范.md) (v1.1-spec, 2026-12-18).
 
@@ -20,7 +20,7 @@ pnpm test
 pnpm lint
 ```
 
-After `pnpm build`, the command-line entry is `node apps/cli/dist/bin.js --help`. `run`, `resume`, `undo`, `status`, and `connect` are registered and exit `3` until Phase 1.
+After `pnpm build`, the command-line entry is `node apps/cli/dist/bin.js --help`. `run`, `resume`, `undo`, and `status` execute. `connect` stays registered for a later phase.
 
 ## Layout
 
@@ -42,18 +42,19 @@ eval/                     physically separated S0 and hold-out trees
 tests/                    unit, migration, security, concurrency, terminal
 ```
 
-## Phase 0 boundary
+## Phase 1 boundary
 
 Implemented and tested:
 
-- `TaskStateMachine` transition table
-- monotonic taint inheritance and egress ceilings
-- four-class idempotency recovery actions
-- `0001_initial.sql` (`PRAGMA user_version = 1`) with `VACUUM INTO` backup and failure rollback
-- single-track CAS (`sha256/ab/…`) and a kernel `flock` workspace lock
-- an honest sandbox probe: `capabilities().level` is `none` because enforcement is not implemented
+- layered policy load (project config can only tighten)
+- approval grants and hash-chained audit verification
+- Tool Gateway two-phase `pending_exec` recovery for all four idempotency classes
+- Model Gateway streaming clients, secret redaction, taint ceilings, budgets, and retry
+- Linux Strong sandbox (`bwrap`, seccomp, Landlock, cgroup v2) with an honest capability probe
+- hardened git wrappers and checkpoint undo
+- `capsa run`, `resume`, `undo`, and `status`
 
-Not implemented: Tool Gateway execution, Model Gateway network calls, Linux Strong enforcement, policy loading, credential storage, and the interactive workspace. Packages that only reserve a boundary throw, or return an empty registration, instead of a stub that looks like a control.
+`connect` and the interactive workspace are still later phases. `capabilities().level` is `strong` and the badge is `Native Secure` only when the live enforcement probe passes. Otherwise the backend refuses to run a command.
 
 ## Names
 
@@ -71,4 +72,4 @@ Packages in this repository set `private: true` and are not published to npm.
 
 ## Next phase
 
-Phase 1 is the headless security core: one agent loop, both gateways, the Linux Strong sandbox against the six frozen dimensions, policy layering, the workspace lock wired to real tasks, and `capsa run` / `resume` / `undo` / `status`. That sandbox run needs Bubblewrap (`bwrap`) plus the primitives the probe already reports.
+Phase 2 is the interactive workspace: the terminal views, plan mode, and `capsa connect`. The headless commands in this build do not open that workspace.

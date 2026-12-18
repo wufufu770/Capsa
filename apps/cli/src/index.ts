@@ -1,6 +1,22 @@
 import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { homedir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  type LoopEvent,
+  type RuntimePaths,
+  resumeTask,
+  runTask,
+  statusTask,
+  undoTask,
+} from "@capsa/agent-core";
+import {
+  anthropicProvider,
+  MockModelProvider,
+  type MockStep,
+  type ModelProvider,
+  openAiProvider,
+} from "@capsa/gateway";
 import { CAPSA_PRODUCT } from "@capsa/shared-types";
 
 const COMMANDS = ["run", "resume", "undo", "status", "connect"] as const;
@@ -25,7 +41,7 @@ export function readCliVersion(): string {
   const manifest = JSON.parse(readFileSync(join(here, "..", "package.json"), "utf8")) as {
     version?: string;
   };
-  return manifest.version ?? "0.0.0-phase0";
+  return manifest.version ?? "0.1.0-phase1";
 }
 
 export function formatVersion(version = readCliVersion()): string {
@@ -37,23 +53,13 @@ export function helpText(): string {
     `${CAPSA_PRODUCT.cli} — ${CAPSA_PRODUCT.subtitle}`,
     "",
     "Usage:",
-    `  ${CAPSA_PRODUCT.cli} --help`,
-    `  ${CAPSA_PRODUCT.cli} --version`,
-    `  ${CAPSA_PRODUCT.cli} run [options]`,
-    `  ${CAPSA_PRODUCT.cli} resume [<task_id>]`,
-    `  ${CAPSA_PRODUCT.cli} undo [<task_id>]`,
-    `  ${CAPSA_PRODUCT.cli} status [<task_id>]`,
-    `  ${CAPSA_PRODUCT.cli} connect [provider|mcp]`,
+    `  ${CAPSA_PRODUCT.cli} run -p "<prompt>" [--output jsonl|text] [--workspace <path>] [--provider mock|openai|anthropic] [--model <id>]`,
+    `  ${CAPSA_PRODUCT.cli} resume <task-id> [--confirm <call-id>=completed|skip|retry]`,
+    `  ${CAPSA_PRODUCT.cli} undo <task-id> [--checkpoint <id>]`,
+    `  ${CAPSA_PRODUCT.cli} status [<task-id>]`,
     "",
-    "Commands:",
-    "  run       Run a task from the command line (Phase 1).",
-    "  resume    Recover a task with the idempotency contract (Phase 1).",
-    "  undo      Roll back harness edits after a checkpoint check (Phase 1).",
-    "  status    Show the task and its session security badge (Phase 1).",
-    "  connect   Store a provider or MCP credential (Phase 1).",
-    "",
-    "Phase 0 registers these commands. run, resume, undo, status, and connect",
-    "exit 3 until Phase 1 implements them.",
+    "run, resume, undo, and status execute against the local state directory.",
+    "connect stores provider credentials and is not part of this build.",
     "",
     `Config directory: ${CAPSA_PRODUCT.configDir}`,
     `Project policy: ${CAPSA_PRODUCT.projectPolicyPath}`,
@@ -62,38 +68,183 @@ export function helpText(): string {
   ].join("\n");
 }
 
-export function runCli(argv: readonly string[], io: CliIo = defaultIo): number {
-  const positionals: string[] = [];
-  let help = false;
-  let version = false;
-  for (const token of argv) {
-    if (token === "--help" || token === "-h") help = true;
-    else if (token === "--version" || token === "-V") version = true;
-    else if (token.startsWith("-")) continue;
-    else positionals.push(token);
-  }
-
-  const command = positionals[0];
-  if (help || command === "help" || (command === undefined && !version)) {
+export async function runCli(argv: readonly string[], io: CliIo = defaultIo): Promise<number> {
+  const parsed = parseArgv(argv);
+  if (
+    parsed.help ||
+    parsed.command === "help" ||
+    (parsed.command === undefined && !parsed.version)
+  ) {
     io.stdout(helpText());
     return 0;
   }
-  if (version && command === undefined) {
+  if (parsed.version && parsed.command === undefined) {
     io.stdout(formatVersion());
     return 0;
   }
-  if (command === undefined || !isCommand(command)) {
-    io.stderr(`Unknown command: ${command ?? "(none)"}\n`);
+  if (parsed.command === undefined || !isCommand(parsed.command)) {
+    io.stderr(`Unknown command: ${parsed.command ?? "(none)"}\n`);
     io.stderr(`Run ${CAPSA_PRODUCT.cli} --help to see commands.\n`);
     return 1;
   }
-  if (version) {
+  if (parsed.version) {
     io.stdout(formatVersion());
     return 0;
   }
-  io.stderr(`${command} is registered but not implemented in this build.\n`);
-  io.stderr("Next step: Phase 1 implements run, resume, undo, status, and connect.\n");
-  return 3;
+  if (parsed.command === "connect") {
+    io.stderr("connect is registered but not implemented in this build.\n");
+    return 3;
+  }
+  try {
+    const paths = runtimePaths(parsed);
+    if (parsed.command === "run") {
+      const prompt = parsed.options.p ?? parsed.options.prompt;
+      if (!prompt) {
+        io.stderr("run requires -p <prompt>.\n");
+        return 1;
+      }
+      const result = await runTask({
+        paths,
+        prompt,
+        provider: buildProvider(parsed),
+        model: parsed.options.model ?? "mock",
+        signal: AbortSignal.timeout(120_000),
+      });
+      emit(io, result.events, parsed.options.output ?? "text");
+      return result.code;
+    }
+    if (parsed.command === "resume") {
+      const taskId = parsed.positionals[1];
+      if (!taskId) {
+        io.stderr("resume requires a task id.\n");
+        return 1;
+      }
+      const result = await resumeTask({
+        paths,
+        taskId,
+        confirm: parseConfirm(parsed.options.confirm),
+        provider: buildProvider(parsed),
+        model: parsed.options.model ?? "mock",
+      });
+      emit(io, result.events, parsed.options.output ?? "text");
+      return result.code;
+    }
+    if (parsed.command === "undo") {
+      const taskId = parsed.positionals[1];
+      if (!taskId) {
+        io.stderr("undo requires a task id.\n");
+        return 1;
+      }
+      const result = await undoTask({
+        paths,
+        taskId,
+        ...(parsed.options.checkpoint === undefined
+          ? {}
+          : { checkpointId: parsed.options.checkpoint }),
+      });
+      emit(io, result.events, parsed.options.output ?? "text");
+      return result.code;
+    }
+    const result = await statusTask({
+      paths,
+      ...(parsed.positionals[1] === undefined ? {} : { taskId: parsed.positionals[1] }),
+    });
+    emit(io, result.events, parsed.options.output ?? "text");
+    return result.code;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "command failed";
+    io.stderr(`${message}\n`);
+    return 1;
+  }
+}
+
+function emit(io: CliIo, events: readonly LoopEvent[], output: string): void {
+  if (output === "jsonl") {
+    for (const event of events) io.stdout(`${JSON.stringify(event)}\n`);
+    return;
+  }
+  for (const event of events) io.stdout(`${formatEvent(event)}\n`);
+}
+
+function formatEvent(event: LoopEvent): string {
+  if (event.type === "message") return `${String(event.role)}: ${String(event.text ?? "")}`;
+  if (event.type === "tool")
+    return `tool ${String(event.name)} ${String(event.status)} ${String(event.text ?? "")}`;
+  if (event.type === "error") return `error: ${String(event.message ?? "")}`;
+  if (event.type === "warning") return `warning: ${String(event.message ?? "")}`;
+  if (event.type === "done") return `done ${String(event.taskId)} ${String(event.status)}`;
+  if (event.type === "task")
+    return `task ${String(event.taskId)} ${String(event.status)} ${String(event.badge)}`;
+  if (event.type === "status")
+    return `status ${String(event.task_id)} ${String(event.status)} ${String(event.security_badge)}`;
+  return JSON.stringify(event);
+}
+
+function runtimePaths(parsed: Parsed): RuntimePaths {
+  const home = homedir();
+  return {
+    stateDir: process.env.CAPSA_STATE_DIR ?? join(home, ".local", "share", "capsa"),
+    configDir: process.env.CAPSA_CONFIG_DIR ?? join(home, ".config", "capsa"),
+    auditChainPath:
+      process.env.CAPSA_AUDIT_CHAIN ?? join(home, ".local", "state", "capsa-audit-chain.log"),
+    workspace: resolve(parsed.options.workspace ?? process.cwd()),
+  };
+}
+
+function buildProvider(parsed: Parsed): ModelProvider {
+  const name = parsed.options.provider ?? "mock";
+  if (name === "openai" || name === "anthropic") {
+    const apiKey = process.env.CAPSA_API_KEY ?? "";
+    const baseUrl =
+      parsed.options["base-url"] ??
+      (name === "openai" ? "https://api.openai.com/v1" : "https://api.anthropic.com");
+    const options = { id: name, baseUrl, apiKey, egressClass: "public_cloud" as const };
+    return name === "openai" ? openAiProvider(options) : anthropicProvider(options);
+  }
+  const script = process.env.CAPSA_MOCK_SCRIPT;
+  const steps: MockStep[] = script ? (JSON.parse(readFileSync(script, "utf8")) as MockStep[]) : [];
+  return new MockModelProvider(steps, "local", "mock");
+}
+
+function parseConfirm(
+  value: string | undefined,
+): { callId: string; choice: "completed" | "skip" | "retry" }[] {
+  if (!value) return [];
+  return value.split(",").map((part) => {
+    const [callId, choice] = part.split("=");
+    if (!callId || (choice !== "completed" && choice !== "skip" && choice !== "retry")) {
+      throw new Error(`Invalid --confirm ${part}. Use call-id=completed|skip|retry.`);
+    }
+    return { callId, choice };
+  });
+}
+
+interface Parsed {
+  readonly command: string | undefined;
+  readonly positionals: string[];
+  readonly options: Record<string, string>;
+  readonly help: boolean;
+  readonly version: boolean;
+}
+
+function parseArgv(argv: readonly string[]): Parsed {
+  const positionals: string[] = [];
+  const options: Record<string, string> = {};
+  let help = false;
+  let version = false;
+  for (let index = 0; index < argv.length; index += 1) {
+    const token = argv[index] ?? "";
+    if (token === "--help" || token === "-h") help = true;
+    else if (token === "--version" || token === "-V") version = true;
+    else if (token === "-p" || token === "--prompt") options.p = argv[++index] ?? "";
+    else if (token.startsWith("--")) {
+      const key = token.slice(2);
+      const eq = key.indexOf("=");
+      if (eq >= 0) options[key.slice(0, eq)] = key.slice(eq + 1);
+      else options[key] = argv[++index] ?? "";
+    } else positionals.push(token);
+  }
+  return { command: positionals[0], positionals, options, help, version };
 }
 
 function isCommand(value: string): value is CommandName {

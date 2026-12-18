@@ -1,9 +1,9 @@
 {
   "name": "@capsa/gateway",
-  "version": "0.0.0-phase0",
+  "version": "0.1.0-phase1",
   "private": true,
   "type": "module",
-  "description": "Capsa gateway boundary. Phase 0 exposes egress and recovery decisions without a provider or tool runtime.",
+  "description": "Capsa tool and model gateways: two-phase execution, taint limits, redaction, and budgets.",
   "license": "UNLICENSED",
   "exports": {
     ".": {
@@ -18,6 +18,8 @@
   ],
   "sideEffects": false,
   "dependencies": {
-    "@capsa/shared-types": "workspace:*"
+    "@capsa/security-kernel": "workspace:*",
+    "@capsa/shared-types": "workspace:*",
+    "@capsa/state-store": "workspace:*"
   }
 }

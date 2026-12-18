@@ -1,9 +1,9 @@
 {
   "name": "@capsa/agent-core",
-  "version": "0.0.0-phase0",
+  "version": "0.1.0-phase1",
   "private": true,
   "type": "module",
-  "description": "Capsa agent-core boundary. The loop, provider client, and tool registry are Phase 1.",
+  "description": "Capsa single-agent loop, builtin tools, and checkpoint undo.",
   "license": "UNLICENSED",
   "exports": {
     ".": {
@@ -18,6 +18,9 @@
   ],
   "sideEffects": false,
   "dependencies": {
-    "@capsa/shared-types": "workspace:*"
+    "@capsa/gateway": "workspace:*",
+    "@capsa/security-kernel": "workspace:*",
+    "@capsa/shared-types": "workspace:*",
+    "@capsa/state-store": "workspace:*"
   }
 }

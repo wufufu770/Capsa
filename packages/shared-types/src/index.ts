@@ -9,6 +9,7 @@ export type {
   ModelCompletionRequest,
   ModelGateway,
   ModelResponse,
+  ModelToolCall,
   ModelUsage,
   PendingRecoveryPlan,
   PolicyVerdict,

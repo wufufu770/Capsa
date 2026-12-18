@@ -1,9 +1,9 @@
 {
   "name": "capsa",
-  "version": "0.0.0-phase0",
+  "version": "0.1.0-phase1",
   "private": true,
   "type": "module",
-  "description": "Capsa — Context-First Secure Agent Harness. Phase 0 engineering skeleton.",
+  "description": "Capsa — Context-First Secure Agent Harness. Phase 1 secure native core.",
   "license": "UNLICENSED",
   "packageManager": "pnpm@10.33.4",
   "engines": {
