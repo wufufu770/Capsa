@@ -17,7 +17,9 @@ import {
   type ModelProvider,
   openAiProvider,
 } from "@capsa/gateway";
+import { SecretBroker } from "@capsa/security-kernel";
 import { CAPSA_PRODUCT } from "@capsa/shared-types";
+import { runTerminalWorkspace } from "@capsa/terminal";
 
 const COMMANDS = ["run", "resume", "undo", "status", "connect"] as const;
 type CommandName = (typeof COMMANDS)[number];
@@ -57,9 +59,12 @@ export function helpText(): string {
     `  ${CAPSA_PRODUCT.cli} resume <task-id> [--confirm <call-id>=completed|skip|retry]`,
     `  ${CAPSA_PRODUCT.cli} undo <task-id> [--checkpoint <id>]`,
     `  ${CAPSA_PRODUCT.cli} status [<task-id>]`,
+    `  ${CAPSA_PRODUCT.cli} connect --provider <id> --api-key-file <path> [--keychain off]`,
+    `  ${CAPSA_PRODUCT.cli} connect --provider <id> --api-key-env <NAME> --non-interactive`,
     "",
-    "run, resume, undo, and status execute against the local state directory.",
-    "connect stores provider credentials and is not part of this build.",
+    `Running ${CAPSA_PRODUCT.cli} with no subcommand opens the interactive terminal workspace.`,
+    "run, resume, undo, and status stay headless and do not open the workspace.",
+    "connect stores provider credentials in the OS keychain or an encrypted file. It never prints the secret.",
     "",
     `Config directory: ${CAPSA_PRODUCT.configDir}`,
     `Project policy: ${CAPSA_PRODUCT.projectPolicyPath}`,
@@ -70,17 +75,20 @@ export function helpText(): string {
 
 export async function runCli(argv: readonly string[], io: CliIo = defaultIo): Promise<number> {
   const parsed = parseArgv(argv);
-  if (
-    parsed.help ||
-    parsed.command === "help" ||
-    (parsed.command === undefined && !parsed.version)
-  ) {
+  if (parsed.help || parsed.command === "help") {
     io.stdout(helpText());
     return 0;
   }
   if (parsed.version && parsed.command === undefined) {
     io.stdout(formatVersion());
     return 0;
+  }
+  if (parsed.command === undefined) {
+    return runTerminalWorkspace({
+      log: (line) => {
+        io.stdout(`${line}\n`);
+      },
+    });
   }
   if (parsed.command === undefined || !isCommand(parsed.command)) {
     io.stderr(`Unknown command: ${parsed.command ?? "(none)"}\n`);
@@ -92,8 +100,7 @@ export async function runCli(argv: readonly string[], io: CliIo = defaultIo): Pr
     return 0;
   }
   if (parsed.command === "connect") {
-    io.stderr("connect is registered but not implemented in this build.\n");
-    return 3;
+    return connectCommand(parsed, io);
   }
   try {
     const paths = runtimePaths(parsed);
@@ -194,7 +201,8 @@ function runtimePaths(parsed: Parsed): RuntimePaths {
 function buildProvider(parsed: Parsed): ModelProvider {
   const name = parsed.options.provider ?? "mock";
   if (name === "openai" || name === "anthropic") {
-    const apiKey = process.env.CAPSA_API_KEY ?? "";
+    const apiKey =
+      storedCredential(runtimePaths(parsed).configDir, name) ?? process.env.CAPSA_API_KEY ?? "";
     const baseUrl =
       parsed.options["base-url"] ??
       (name === "openai" ? "https://api.openai.com/v1" : "https://api.anthropic.com");
@@ -204,6 +212,56 @@ function buildProvider(parsed: Parsed): ModelProvider {
   const script = process.env.CAPSA_MOCK_SCRIPT;
   const steps: MockStep[] = script ? (JSON.parse(readFileSync(script, "utf8")) as MockStep[]) : [];
   return new MockModelProvider(steps, "local", "mock");
+}
+
+function storedCredential(configDir: string, provider: string): string | null {
+  try {
+    return new SecretBroker({
+      configDir,
+      allowKeychain: process.env.CAPSA_KEYCHAIN !== "off",
+    }).get(provider);
+  } catch {
+    return null;
+  }
+}
+
+function connectCommand(parsed: Parsed, io: CliIo): number {
+  const provider = parsed.options.provider ?? parsed.positionals[1];
+  if (!provider) {
+    io.stderr("connect requires --provider <id>.\n");
+    return 1;
+  }
+  const secret = readConnectSecret(parsed);
+  if (secret === undefined) {
+    io.stderr("connect needs --api-key-file or --api-key-env. The value is not echoed.\n");
+    return 1;
+  }
+  if (secret.length === 0) {
+    io.stderr("connect refused an empty credential.\n");
+    return 1;
+  }
+  try {
+    const paths = runtimePaths(parsed);
+    const stored = new SecretBroker({
+      configDir: paths.configDir,
+      allowKeychain: parsed.options.keychain !== "off",
+    }).put(provider, secret);
+    io.stdout(`stored ${provider} via ${stored.backend}\n`);
+    io.stdout("probe: format-only\n");
+    return 0;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "connect failed";
+    io.stderr(`${message}\n`);
+    return 1;
+  }
+}
+
+function readConnectSecret(parsed: Parsed): string | undefined {
+  const file = parsed.options["api-key-file"];
+  if (file !== undefined) return readFileSync(file, "utf8").replace(/\s+$/u, "");
+  const envName = parsed.options["api-key-env"];
+  if (envName !== undefined) return process.env[envName] ?? "";
+  return undefined;
 }
 
 function parseConfirm(

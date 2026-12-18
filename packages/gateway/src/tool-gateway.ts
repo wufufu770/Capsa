@@ -41,8 +41,15 @@ import {
   type StateStore,
   type ToolCallRow,
 } from "@capsa/state-store";
+import { isReadOnlyArgv } from "./plan-mode.js";
 
 const SPILL_BYTES = 8 * 1024;
+
+function readOnlyPlanProcess(toolName: string, args: Record<string, unknown>): boolean {
+  if (toolName !== "run_command") return false;
+  const argv = Array.isArray(args.argv) ? args.argv.map((part) => String(part)) : [];
+  return isReadOnlyArgv(argv);
+}
 
 export interface ToolTextResult {
   readonly text: string;
@@ -64,6 +71,8 @@ export interface ToolGatewayOptions {
   readonly home: string;
   readonly auditChainPath: string;
   readonly writeLockHeld: boolean;
+  /** Plan mode may run a read-only process only when the sandbox mount is read-only. */
+  readonly sandboxReadOnly?: boolean;
   readonly approval?: (input: {
     toolName: string;
     args: Record<string, unknown>;
@@ -79,13 +88,23 @@ export class SqliteToolGateway implements ToolGateway {
     const key = idempotencyKey(req.taskId, req.agentId, req.callSeq);
     if (!tool)
       return this.deny(req, key, "non_idempotent", "none", `Unknown tool ${req.toolName}.`);
-    if (req.mode === "plan" && !tool.allowedInPlanMode) {
+    const planProcess = req.mode === "plan" && readOnlyPlanProcess(tool.name, req.args);
+    if (req.mode === "plan" && !tool.allowedInPlanMode && !planProcess) {
       return this.deny(
         req,
         key,
         tool.idempotencyClass,
         "none",
         `${tool.name} is not available while planning.`,
+      );
+    }
+    if (planProcess && this.options.sandboxReadOnly !== true) {
+      return this.deny(
+        req,
+        key,
+        tool.idempotencyClass,
+        "none",
+        "Plan mode refused the process because the sandbox is not mounted read-only.",
       );
     }
     if (tool.requiresWriteLock && !this.options.writeLockHeld) {
@@ -103,6 +122,9 @@ export class SqliteToolGateway implements ToolGateway {
       return this.deny(req, key, tool.idempotencyClass, decision.taintLevel, grant.reason);
     }
     let allowed = decision.decision === "ALLOW" || grant.effect === "allow";
+    if (planProcess && this.options.sandboxReadOnly === true && decision.decision !== "DENY") {
+      allowed = true;
+    }
     if (!allowed && decision.decision === "ASK" && this.options.approval) {
       const choice = await this.options.approval({
         toolName: tool.name,

@@ -18,6 +18,9 @@
   ],
   "sideEffects": false,
   "dependencies": {
-    "@capsa/shared-types": "workspace:*"
+    "@capsa/gateway": "workspace:*",
+    "@capsa/shared-types": "workspace:*",
+    "@capsa/state-store": "workspace:*",
+    "yaml": "2.8.2"
   }
 }

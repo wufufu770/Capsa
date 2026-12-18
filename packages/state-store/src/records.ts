@@ -11,6 +11,7 @@ export interface TaskRow {
   mode: "plan" | "exec";
   status: string;
   security_badge: string;
+  constraints_version?: number;
   total_cost_usd: number;
   created_at: string;
   updated_at: string;
@@ -36,6 +37,8 @@ export interface MessageRow {
   cached_tokens: number;
   retry_tokens: number;
   cost_usd: number;
+  is_active_branch?: number;
+  parent_message_id?: string | null;
   created_at: string;
 }
 
@@ -513,4 +516,191 @@ export function getCheckpoint(db: SqliteHandle, checkpointId: string): Checkpoin
   return db.prepare("SELECT * FROM checkpoints WHERE checkpoint_id = ?").get(checkpointId) as
     | CheckpointRow
     | undefined;
+}
+
+export function updateTaskMode(
+  db: SqliteHandle,
+  taskId: string,
+  mode: "plan" | "exec",
+  now: string,
+): void {
+  db.prepare("UPDATE tasks SET mode = ?, updated_at = ? WHERE task_id = ?").run(mode, now, taskId);
+}
+
+export function updateTaskTitle(
+  db: SqliteHandle,
+  taskId: string,
+  title: string,
+  now: string,
+): void {
+  db.prepare("UPDATE tasks SET title = ?, updated_at = ? WHERE task_id = ?").run(
+    title,
+    now,
+    taskId,
+  );
+}
+
+export function updateTaskGoal(
+  db: SqliteHandle,
+  taskId: string,
+  goal: string,
+  now: string,
+): number {
+  db.prepare(
+    `UPDATE tasks
+     SET user_goal = ?, constraints_version = constraints_version + 1, updated_at = ?
+     WHERE task_id = ?`,
+  ).run(goal, now, taskId);
+  const row = db.prepare("SELECT constraints_version FROM tasks WHERE task_id = ?").get(taskId) as
+    | { constraints_version: number }
+    | undefined;
+  return row?.constraints_version ?? 1;
+}
+
+export function deactivateMessagesAfter(
+  db: SqliteHandle,
+  taskId: string,
+  agentId: string,
+  seq: number,
+): number {
+  const info = db
+    .prepare(
+      `UPDATE session_messages
+       SET is_active_branch = 0
+       WHERE task_id = ? AND agent_id = ? AND seq > ? AND is_active_branch = 1`,
+    )
+    .run(taskId, agentId, seq);
+  return Number(info.changes);
+}
+
+export function deactivateAllMessages(db: SqliteHandle, taskId: string): number {
+  const info = db
+    .prepare("UPDATE session_messages SET is_active_branch = 0 WHERE task_id = ?")
+    .run(taskId);
+  return Number(info.changes);
+}
+
+export interface TodoRow {
+  todo_id: string;
+  task_id: string;
+  position: number;
+  content: string;
+  status: string;
+  updated_at: string;
+}
+
+export function listTodos(db: SqliteHandle, taskId: string): TodoRow[] {
+  return db
+    .prepare("SELECT * FROM todos WHERE task_id = ? ORDER BY position ASC, todo_id ASC")
+    .all(taskId) as TodoRow[];
+}
+
+export function insertTodo(
+  db: SqliteHandle,
+  row: {
+    todoId?: string;
+    taskId: string;
+    position: number;
+    content: string;
+    status?: string;
+    now: string;
+  },
+): string {
+  const todoId = row.todoId ?? randomUUID();
+  db.prepare(
+    `INSERT INTO todos (todo_id, task_id, position, content, status, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?)`,
+  ).run(todoId, row.taskId, row.position, row.content, row.status ?? "pending", row.now);
+  return todoId;
+}
+
+export function updateTodo(
+  db: SqliteHandle,
+  todoId: string,
+  patch: { content?: string; status?: string; now: string },
+): void {
+  const current = db.prepare("SELECT * FROM todos WHERE todo_id = ?").get(todoId) as
+    | TodoRow
+    | undefined;
+  if (!current) return;
+  db.prepare("UPDATE todos SET content = ?, status = ?, updated_at = ? WHERE todo_id = ?").run(
+    patch.content ?? current.content,
+    patch.status ?? current.status,
+    patch.now,
+    todoId,
+  );
+}
+
+export function deleteTodo(db: SqliteHandle, taskId: string, todoId: string): void {
+  db.prepare("DELETE FROM todos WHERE task_id = ? AND todo_id = ?").run(taskId, todoId);
+  const rows = listTodos(db, taskId);
+  const now = new Date().toISOString();
+  for (const [index, row] of rows.entries()) {
+    db.prepare("UPDATE todos SET position = ?, updated_at = ? WHERE todo_id = ?").run(
+      index + 1000,
+      now,
+      row.todo_id,
+    );
+  }
+  const shifted = listTodos(db, taskId);
+  for (const [index, row] of shifted.entries()) {
+    db.prepare("UPDATE todos SET position = ? WHERE todo_id = ?").run(index, row.todo_id);
+  }
+}
+
+export interface LedgerRow {
+  item_id: string;
+  task_id: string;
+  trust_class: string;
+  kind: string;
+  text_content: string;
+  status: string;
+  taint_level: string;
+  taint_sources_json: string;
+  merged_by: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export function listLedger(db: SqliteHandle, taskId: string): LedgerRow[] {
+  return db
+    .prepare(
+      "SELECT * FROM ledger_items WHERE task_id = ? AND status = 'active' ORDER BY created_at ASC, item_id ASC",
+    )
+    .all(taskId) as LedgerRow[];
+}
+
+export function insertLedger(
+  db: SqliteHandle,
+  row: {
+    itemId?: string;
+    taskId: string;
+    trustClass: "D" | "F";
+    kind: "constraint" | "decision" | "observation" | "assertion";
+    text: string;
+    taintLevel?: string;
+    taintSources?: readonly string[];
+    mergedBy?: "user" | "main" | "runtime" | "stage_b";
+    now: string;
+  },
+): string {
+  const itemId = row.itemId ?? randomUUID();
+  db.prepare(
+    `INSERT INTO ledger_items (
+      item_id, task_id, trust_class, kind, text_content, taint_level, taint_sources_json,
+      merged_by, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(
+    itemId,
+    row.taskId,
+    row.trustClass,
+    row.kind,
+    row.text,
+    row.taintLevel ?? "none",
+    JSON.stringify(row.taintSources ?? []),
+    row.mergedBy ?? "user",
+    row.now,
+    row.now,
+  );
+  return itemId;
 }

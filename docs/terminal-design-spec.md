@@ -44,6 +44,6 @@
 
 主选 `@earendil-works/pi-tui@1.10.0`（MIT）。备选 `ink` 8。两者都只能从 `packages/terminal-ui/src/engine/` 进来。业务组件依赖 `TerminalEngine`：`start`、`stop`、`requestRender`。`stop` 必须能在 `finally` 里调用。
 
-Phase 0 的 `UnboundTerminalEngine.start` 抛出 `Phase0BoundaryError`。它不导入引擎包，因此也不会改光标、粘贴模式或屏幕缓冲。
+`UnboundTerminalEngine` 仍表示未绑定的入口。Phase 2 的 `PiTerminalEngine` 在 `packages/terminal-ui/src/engine/` 里接入锁定版本的渲染引擎。退出、`SIGINT`、`SIGTERM` 和未捕获异常都会恢复光标、粘贴模式和原始模式。
 
-响应式快照（79 / 100 / 140 列）和粘贴归入 L3 的测试留在 Phase 2。
+响应式快照覆盖 79 / 100 / 140 列，`NO_COLOR` 不输出色彩转义，粘贴归入 L3。

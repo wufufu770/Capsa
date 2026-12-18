@@ -21,16 +21,24 @@ describe("capsa cli", () => {
   it("prints help", async () => {
     const help = await capture(["--help"]);
     const short = await capture(["-h"]);
-    const bare = await capture([]);
-    for (const result of [help, short, bare]) {
+    for (const result of [help, short]) {
       expect(result.code).toBe(0);
       expect(result.stdout).toBe(helpText());
       expect(result.stdout).toContain("capsa");
-      for (const command of ["run", "resume", "undo", "status"]) {
+      for (const command of ["run", "resume", "undo", "status", "connect"]) {
         expect(result.stdout).toContain(command);
       }
       expect(result.stdout).not.toMatch(/tui/i);
     }
+  });
+
+  it("opens the interactive workspace when no subcommand is given", async () => {
+    const bare = await capture([]);
+    expect(bare.code).toBe(0);
+    expect(bare.stdout.startsWith("◤ capsa\n")).toBe(true);
+    expect(bare.stdout).toContain("Limited");
+    expect(bare.stdout).not.toMatch(/tui/i);
+    expect(bare.stdout).not.toContain("Usage:");
   });
 
   it("prints the version", async () => {
@@ -41,11 +49,12 @@ describe("capsa cli", () => {
     expect(result.stdout).toMatch(/^capsa 0\.1\.0-phase1\n$/);
   });
 
-  it("rejects an unknown command and keeps connect unimplemented", async () => {
+  it("rejects an unknown command and requires a provider for connect", async () => {
     expect((await capture(["missing"])).code).toBe(1);
     const connect = await capture(["connect"]);
-    expect(connect.code).toBe(3);
-    expect(connect.stderr).toContain("not implemented");
+    expect(connect.code).toBe(1);
+    expect(connect.stderr).toContain("--provider");
+    expect(connect.stderr).not.toMatch(/tui/i);
     const run = await capture(["run"]);
     expect(run.code).toBe(1);
     expect(run.stderr).toContain("-p");

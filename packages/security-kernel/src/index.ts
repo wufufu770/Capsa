@@ -37,3 +37,5 @@ export {
 } from "./probe.js";
 export type { LinuxSandboxCapabilities, LinuxSandboxOptions } from "./sandbox.js";
 export { LinuxSandboxBackend } from "./sandbox.js";
+export type { KeychainPort, SecretBackend, SecretBrokerOptions } from "./secrets.js";
+export { credentialFileMode, SecretBroker, SecretToolKeychain } from "./secrets.js";

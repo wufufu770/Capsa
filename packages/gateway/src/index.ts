@@ -37,6 +37,7 @@ export function planRecovery(input: {
 
 export type { BudgetLimits, ModelGatewayOptions } from "./model-gateway.js";
 export { BudgetExhaustedError, SqliteModelGateway } from "./model-gateway.js";
+export { isReadOnlyArgv, planSandboxMount } from "./plan-mode.js";
 export type { MockStep, ModelProvider, ProviderEvent, ProviderMessage } from "./providers.js";
 export {
   anthropicProvider,

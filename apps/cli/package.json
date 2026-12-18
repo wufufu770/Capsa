@@ -22,7 +22,11 @@
   "dependencies": {
     "@capsa/agent-core": "workspace:*",
     "@capsa/gateway": "workspace:*",
-    "@capsa/shared-types": "workspace:*"
+    "@capsa/interactive": "workspace:*",
+    "@capsa/security-kernel": "workspace:*",
+    "@capsa/shared-types": "workspace:*",
+    "@capsa/state-store": "workspace:*",
+    "@capsa/terminal": "workspace:*"
   },
   "devDependencies": {
     "@types/node": "^22.19.3"

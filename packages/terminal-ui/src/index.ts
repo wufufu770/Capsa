@@ -1,13 +1,50 @@
-import { CAPSA_PRODUCT, PHASE0 } from "@capsa/shared-types";
+import { CAPSA_PRODUCT } from "@capsa/shared-types";
 
 export const TERMINAL_UI = {
   packageId: "@capsa/terminal-ui",
-  phase: PHASE0,
+  phase: "phase2",
   product: CAPSA_PRODUCT.name,
 } as const;
 
-export type { TerminalEngine, TerminalEngineStartOptions } from "./engine/index.js";
-export { TERMINAL_ENGINE_PIN, UnboundTerminalEngine } from "./engine/index.js";
+export type { ApprovalDecision, ApprovalModel, ApprovalStep, DiffRow } from "./approval.js";
+export { approvalStep, unifiedRows } from "./approval.js";
+export type {
+  GuardSignal,
+  SignalSource,
+  TaggedPaste,
+  TerminalEngine,
+  TerminalEngineStartOptions,
+  TerminalModes,
+  WorkspaceKey,
+} from "./engine/index.js";
+export {
+  captureVirtual,
+  guardTerminal,
+  l3PasteTag,
+  MemoryTerminal,
+  PiTerminalEngine,
+  readPaste,
+  routeWorkspaceKey,
+  TERMINAL_ENGINE_PIN,
+  tagPaste,
+  UnboundTerminalEngine,
+} from "./engine/index.js";
+export type {
+  OverlayModel,
+  SecurityBadge,
+  ThinkingLabel,
+  TodoLine,
+  TranscriptEntry,
+  WorkspaceModel,
+} from "./layout.js";
+export {
+  headroomBand,
+  headroomBar,
+  renderApproval,
+  renderOverlay,
+  renderWorkspace,
+} from "./layout.js";
+export { containsAnsi, paint } from "./paint.js";
 export type {
   ColorMode,
   ColorValue,
@@ -23,3 +60,4 @@ export {
   resolveTheme,
   resolveThemeFromProcess,
 } from "./theme.js";
+export { fit, visibleWidth } from "./width.js";

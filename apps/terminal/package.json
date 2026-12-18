@@ -17,6 +17,7 @@
     "dist"
   ],
   "dependencies": {
+    "@capsa/interactive": "workspace:*",
     "@capsa/shared-types": "workspace:*",
     "@capsa/terminal-ui": "workspace:*"
   },

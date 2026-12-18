@@ -22,6 +22,7 @@ export default defineConfig({
       "@capsa/gateway": `${root}packages/gateway/src/index.ts`,
       "@capsa/agent-core": `${root}packages/agent-core/src/index.ts`,
       "@capsa/terminal-ui": `${root}packages/terminal-ui/src/index.ts`,
+      "@capsa/interactive": `${root}packages/interactive/src/index.ts`,
       "@capsa/cli": `${root}apps/cli/src/index.ts`,
       "@capsa/terminal": `${root}apps/terminal/src/index.ts`,
     },

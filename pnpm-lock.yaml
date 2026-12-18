@@ -29,9 +29,21 @@ importers:
       '@capsa/gateway':
         specifier: workspace:*
         version: link:../../packages/gateway
+      '@capsa/interactive':
+        specifier: workspace:*
+        version: link:../../packages/interactive
+      '@capsa/security-kernel':
+        specifier: workspace:*
+        version: link:../../packages/security-kernel
       '@capsa/shared-types':
         specifier: workspace:*
         version: link:../../packages/shared-types
+      '@capsa/state-store':
+        specifier: workspace:*
+        version: link:../../packages/state-store
+      '@capsa/terminal':
+        specifier: workspace:*
+        version: link:../terminal
     devDependencies:
       '@types/node':
         specifier: ^22.19.3
@@ -39,6 +51,9 @@ importers:
 
   apps/terminal:
     dependencies:
+      '@capsa/interactive':
+        specifier: workspace:*
+        version: link:../../packages/interactive
       '@capsa/shared-types':
         specifier: workspace:*
         version: link:../../packages/shared-types
@@ -91,9 +106,18 @@ importers:
 
   packages/interactive:
     dependencies:
+      '@capsa/gateway':
+        specifier: workspace:*
+        version: link:../gateway
       '@capsa/shared-types':
         specifier: workspace:*
         version: link:../shared-types
+      '@capsa/state-store':
+        specifier: workspace:*
+        version: link:../state-store
+      yaml:
+        specifier: 2.8.2
+        version: 2.8.2
 
   packages/security-kernel:
     dependencies:
@@ -138,6 +162,9 @@ importers:
       '@earendil-works/pi-tui':
         specifier: 1.10.0
         version: 1.10.0
+      '@xterm/headless':
+        specifier: 5.5.0
+        version: 5.5.0
     devDependencies:
       '@types/node':
         specifier: ^22.19.3
@@ -563,6 +590,9 @@ packages:
 
   '@vitest/utils@3.2.7':
     resolution: {integrity: sha512-x6BDOd7dyo3PFLY3I9/HJ25X/6OurhGXk2/B9gOZNPF7XDVjeBK4k01lQE5uvDpbuheErh91qYuE1E2OEjK3Rw==}
+
+  '@xterm/headless@5.5.0':
+    resolution: {integrity: sha512-5xXB7kdQlFBP82ViMJTwwEc3gKCLGKR/eoxQm4zge7GPBl86tCdI0IdPJjoKd8mUSFXz5V7i/25sfsEkP4j46g==}
 
   assertion-error@2.0.1:
     resolution: {integrity: sha512-Izi8RQcffqCeNVgFigKli1ssklIbpHnCYc6AknXGYoB6grJqyeby7jv12JUQgmTAnIDnbck1uxksT4dzN3PWBA==}
@@ -1203,6 +1233,8 @@ snapshots:
       '@vitest/pretty-format': 3.2.7
       loupe: 3.2.1
       tinyrainbow: 2.0.0
+
+  '@xterm/headless@5.5.0': {}
 
   assertion-error@2.0.1: {}
 

@@ -2,7 +2,7 @@
 
 Context-First Secure Agent Harness. The command is `capsa`.
 
-Phase 1 is the headless secure core: one agent loop, both gateways, layered policy, hash-chained audit, and the Linux Strong sandbox. The interactive terminal workspace is still a later phase.
+Phase 1 is the headless secure core. Phase 2 adds the interactive terminal workspace: plan mode, sessions, model and thinking controls, and `capsa connect`.
 
 The normative document is [`docs/Capsa-v1.1-工程规范.md`](docs/Capsa-v1.1-工程规范.md) (v1.1-spec, 2026-12-18).
 
@@ -20,7 +20,7 @@ pnpm test
 pnpm lint
 ```
 
-After `pnpm build`, the command-line entry is `node apps/cli/dist/bin.js --help`. `run`, `resume`, `undo`, and `status` execute. `connect` stays registered for a later phase.
+After `pnpm build`, the command-line entry is `node apps/cli/dist/bin.js --help`. With no subcommand it opens the interactive terminal workspace. `run`, `resume`, `undo`, and `status` stay headless. `connect` stores provider credentials.
 
 ## Layout
 
@@ -54,7 +54,7 @@ Implemented and tested:
 - hardened git wrappers and checkpoint undo
 - `capsa run`, `resume`, `undo`, and `status`
 
-`connect` and the interactive workspace are still later phases. `capabilities().level` is `strong` and the badge is `Native Secure` only when the live enforcement probe passes. Otherwise the backend refuses to run a command.
+`capabilities().level` is `strong` and the badge is `Native Secure` only when the live enforcement probe passes. Otherwise the backend refuses to run a command. The workspace shows that badge and does not make policy decisions.
 
 ## Names
 
@@ -70,6 +70,6 @@ Implemented and tested:
 
 Packages in this repository set `private: true` and are not published to npm.
 
-## Next phase
+## Workspace
 
-Phase 2 is the interactive workspace: the terminal views, plan mode, and `capsa connect`. The headless commands in this build do not open that workspace.
+`capsa` with no subcommand opens the interactive terminal workspace. `capsa connect` writes provider credentials to the OS keychain when it is available, or to `~/.config/capsa/credentials.enc` (mode `0600`, AES-256-GCM). Secret values are not printed.

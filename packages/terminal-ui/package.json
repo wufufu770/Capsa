@@ -3,7 +3,7 @@
   "version": "0.0.0-phase0",
   "private": true,
   "type": "module",
-  "description": "Capsa terminal workspace theme tokens and the rendering-engine adapter boundary.",
+  "description": "Capsa interactive terminal workspace: brand theme, layout, and the rendering-engine adapter.",
   "license": "UNLICENSED",
   "exports": {
     ".": {
@@ -18,17 +18,11 @@
   ],
   "sideEffects": false,
   "dependencies": {
-    "@capsa/shared-types": "workspace:*"
+    "@capsa/shared-types": "workspace:*",
+    "@earendil-works/pi-tui": "1.10.0",
+    "@xterm/headless": "5.5.0"
   },
   "devDependencies": {
     "@types/node": "^22.19.3"
-  },
-  "peerDependencies": {
-    "@earendil-works/pi-tui": "1.10.0"
-  },
-  "peerDependenciesMeta": {
-    "@earendil-works/pi-tui": {
-      "optional": true
-    }
   }
 }
