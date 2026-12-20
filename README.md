@@ -42,20 +42,6 @@ eval/                     physically separated S0 and hold-out trees
 tests/                    unit, migration, security, concurrency, terminal
 ```
 
-## Phase 1 boundary
-
-Implemented and tested:
-
-- layered policy load (project config can only tighten)
-- approval grants and hash-chained audit verification
-- Tool Gateway two-phase `pending_exec` recovery for all four idempotency classes
-- Model Gateway streaming clients, secret redaction, taint ceilings, budgets, and retry
-- Linux Strong sandbox (`bwrap`, seccomp, Landlock, cgroup v2) with an honest capability probe
-- hardened git wrappers and checkpoint undo
-- `capsa run`, `resume`, `undo`, and `status`
-
-`capabilities().level` is `strong` and the badge is `Native Secure` only when the live enforcement probe passes. Otherwise the backend refuses to run a command. The workspace shows that badge and does not make policy decisions.
-
 ## Names
 
 | Item               | Value                                   |
