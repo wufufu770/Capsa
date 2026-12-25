@@ -26,6 +26,7 @@ export default defineConfig({
       "@capsa/cli": `${root}apps/cli/src/index.ts`,
       "@capsa/terminal": `${root}apps/terminal/src/index.ts`,
       "@capsa/fork-join": `${root}packages/fork-join/src/index.ts`,
+      "@capsa/harness-adapters": `${root}packages/harness-adapters/src/index.ts`,
     },
   },
   ssr: {

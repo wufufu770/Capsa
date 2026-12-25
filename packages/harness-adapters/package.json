@@ -1,9 +1,9 @@
 {
   "name": "@capsa/harness-adapters",
-  "version": "0.0.0-phase0",
+  "version": "0.3.0-phase5",
   "private": true,
   "type": "module",
-  "description": "Capsa adapter boundary. External adapters are not shipped in Phase 0.",
+  "description": "Capsa 外部 Harness Adapter runtime, capability negotiation, and G4 contract surface.",
   "license": "UNLICENSED",
   "exports": {
     ".": {

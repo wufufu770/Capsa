@@ -35,11 +35,32 @@ export function expandAtFiles(
 ): { text: string; refs: FileReference[] } {
   const refs: FileReference[] = [];
   const text = input.replace(/(^|\s)@([^\s]+)/g, (match, lead: string, query: string) => {
+    if (query === "image" || query.startsWith("image:")) {
+      return match;
+    }
     const found = completeAt(query, files)[0];
     if (found === undefined) return match;
     refs.push({ path: found, trustClass: "L3", origin: "file_ref" });
     return `${lead}[L3 file · ${found}]`;
   });
+  return { text, refs };
+}
+
+export interface ImageReference {
+  readonly path: string;
+  readonly trustClass: "L3";
+  readonly origin: "image";
+}
+
+export function expandAtImages(input: string): { text: string; refs: ImageReference[] } {
+  const refs: ImageReference[] = [];
+  const text = input.replace(
+    /(^|\s)@image(?::|\s+)([^\s]+)/g,
+    (_match, lead: string, path: string) => {
+      refs.push({ path, trustClass: "L3", origin: "image" });
+      return `${lead}[L3 image · ${path}]`;
+    },
+  );
   return { text, refs };
 }
 

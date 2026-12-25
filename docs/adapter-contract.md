@@ -1,6 +1,8 @@
 # 外部 Harness Adapter 合约
 
-自研 Native Harness 是核心。外部后端在 V0.3 接入。Phase 0 把 §8.2 的 `HarnessAdapter` 放在 `packages/shared-types`，`packages/harness-adapters` 的 `listHarnessAdapters()` 返回空数组。这里没有 Codex、OpenCode 或 Claude Code 的可执行适配器。
+自研 Native Harness 是核心。Phase 5 在 `packages/harness-adapters` 提供统一最小接口，以及 `native`、`opencode`、`codex`、`claude-code` 四个适配器。G4 合约测试覆盖生命周期、能力协商、徽章和证据分级。
+
+现场外部 E′ 与 Native E′ 的质量对比需要真实外部 Harness 与 live model 凭据。本仓库的合约测试不代替那次测量。
 
 ## 生命周期
 
@@ -20,6 +22,15 @@ interface HarnessAdapter {
 ```
 
 适配器统一生命周期和事件，不统一对方的会话格式。对方自己的审批不能代替 Capsa 的 OS 沙箱。
+
+## 接入方式
+
+| Harness     | 锁定入口            | 合约版本标记               |
+| ----------- | ------------------- | -------------------------- |
+| native      | 内部 Agent Loop     | `capsa-native-0.3`         |
+| opencode    | `opencode acp`      | `opencode-acp-contract`    |
+| codex       | `codex exec --json` | `codex-exec-json-contract` |
+| claude-code | CLI / stream-json   | `claude-code-cli-contract` |
 
 ## 能力字段
 
@@ -58,8 +69,6 @@ interface HarnessAdapter {
 ## 证据
 
 - `runtime_observed`：控制面自己看到的 diff、快照哈希、沙箱审计。可以进入验证。
-- `harness_reported`：对方事件流里自报的命令、退出码和输出。按 L3 处理，永不进入验证器或 `command_replay`。
+- `harness_reported`：对方事件流里自报的命令、退出码和输出。按 L3 处理，永不进入验证器或 `command_replay`。G4 要求接受数为 0。
 
-顶栏对这条路径使用 `External Isolated`，不用 `Native Secure`。
-
-每个未来的适配器要锁被测版本，并带合约测试：事件形状、取消升级、退出码。Phase 0 没有这些测试。
+顶栏对外部适配器使用 `External Isolated`，不用 `Native Secure`。

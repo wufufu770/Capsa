@@ -16,13 +16,14 @@ import {
 import { resetCircuitBreaker, revokeLedgerItem } from "@capsa/fork-join";
 import {
   anthropicProvider,
+  detectImage,
   MockModelProvider,
   type MockStep,
   type ModelProvider,
   openAiProvider,
 } from "@capsa/gateway";
 import { projectGuidanceText, resolveProjectInstruction } from "@capsa/interactive";
-import { SecretBroker } from "@capsa/security-kernel";
+import { hashMcpCommand, loadMcpConfig, SecretBroker } from "@capsa/security-kernel";
 import { CAPSA_PRODUCT, splitCliChannels } from "@capsa/shared-types";
 import { openStateStore } from "@capsa/state-store";
 import { runAttachedWorkspace, runTerminalWorkspace } from "@capsa/terminal";
@@ -61,7 +62,7 @@ export function helpText(): string {
     `${CAPSA_PRODUCT.cli} — ${CAPSA_PRODUCT.subtitle}`,
     "",
     "Usage:",
-    `  ${CAPSA_PRODUCT.cli} run -p "<prompt>" [--context <data>] [--file <path>] [--stdin] [--keep-instruction] [--output jsonl|text] [--workspace <path>] [--provider mock|openai|anthropic] [--model <id>]`,
+    `  ${CAPSA_PRODUCT.cli} run -p "<prompt>" [--context <data>] [--file <path>] [--image <path>] [--stdin] [--keep-instruction] [--output jsonl|text] [--workspace <path>] [--provider mock|openai|anthropic] [--model <id>]`,
     `  ${CAPSA_PRODUCT.cli} resume <task-id> [--confirm <call-id>=completed|skip|retry]`,
     `  ${CAPSA_PRODUCT.cli} undo <task-id> [--checkpoint <id>]`,
     `  ${CAPSA_PRODUCT.cli} status [<task-id>]`,
@@ -69,6 +70,7 @@ export function helpText(): string {
     `  ${CAPSA_PRODUCT.cli} review revoke <task-id> <item-id> [--reason <text>]`,
     `  ${CAPSA_PRODUCT.cli} connect --provider <id> --api-key-file <path> [--keychain off]`,
     `  ${CAPSA_PRODUCT.cli} connect --provider <id> --api-key-env <NAME> --non-interactive`,
+    `  ${CAPSA_PRODUCT.cli} connect mcp list|health`,
     "",
     `Running ${CAPSA_PRODUCT.cli} with no subcommand opens the interactive terminal workspace.`,
     "run, resume, undo, and status stay headless and do not open the workspace.",
@@ -111,6 +113,7 @@ export async function runCli(argv: readonly string[], io: CliIo = defaultIo): Pr
     return 0;
   }
   if (parsed.command === "connect") {
+    if (parsed.positionals[1] === "mcp") return connectMcpCommand(parsed, io);
     return connectCommand(parsed, io);
   }
   if (parsed.command === "breaker" || parsed.command === "review") {
@@ -133,6 +136,7 @@ export async function runCli(argv: readonly string[], io: CliIo = defaultIo): Pr
         signal: AbortSignal.timeout(120_000),
         ...(prepared.untrusted.length > 0 ? { untrusted: prepared.untrusted } : {}),
         ...(prepared.projectGuidance ? { projectGuidance: prepared.projectGuidance } : {}),
+        ...(prepared.images.length > 0 ? { images: prepared.images } : {}),
       });
       emit(io, result.events, parsed.options.output ?? "text");
       return result.code;
@@ -191,7 +195,9 @@ async function prepareRunInput(
   prompt: string;
   untrusted: UntrustedContext[];
   projectGuidance?: ProjectGuidanceInput;
+  images: { bytes: Uint8Array; mime?: string }[];
 }> {
+  const images = parsed.options.image ? [readImageAttachment(parsed.options.image)] : [];
   const fileText = parsed.options.file ? readUntrustedFile(parsed.options.file) : undefined;
   const stdin = parsed.options.stdin === "1" ? await readStdinText() : undefined;
   const split = splitCliChannels({
@@ -222,8 +228,18 @@ async function prepareRunInput(
   return {
     prompt: l0.length > 0 ? l0 : fallback,
     untrusted,
+    images,
     ...(projectGuidance ? { projectGuidance } : {}),
   };
+}
+
+function readImageAttachment(path: string): { bytes: Uint8Array; mime?: string } {
+  const stat = lstatSync(path);
+  if (stat.isSymbolicLink()) throw new Error(`Refusing to follow symlink ${path}.`);
+  if (!stat.isFile()) throw new Error(`Not a file: ${path}.`);
+  const bytes = new Uint8Array(readFileSync(path));
+  detectImage(bytes);
+  return { bytes };
 }
 
 function readUntrustedFile(path: string): string {
@@ -348,6 +364,32 @@ async function forkCommand(parsed: Parsed, io: CliIo): Promise<number> {
   } finally {
     opened.store.close();
   }
+}
+
+function connectMcpCommand(parsed: Parsed, io: CliIo): number {
+  const action = parsed.positionals[2] ?? "list";
+  const paths = runtimePaths(parsed);
+  const loaded = loadMcpConfig({ configDir: paths.configDir, workspaceRoot: paths.workspace });
+  for (const ignored of loaded.ignoredWorkspaceFiles) {
+    io.stderr(`ignored workspace MCP file ${ignored}\n`);
+  }
+  if (action === "list" || action === "health") {
+    for (const server of loaded.servers) {
+      let pin = "unpinned";
+      try {
+        pin =
+          hashMcpCommand(server.command, paths.workspace) === server.pinSha256
+            ? "pinned"
+            : "mismatch";
+      } catch {
+        pin = "unreadable";
+      }
+      io.stdout(`${server.id} enabled=${server.enabled} ${pin}\n`);
+    }
+    return 0;
+  }
+  io.stderr("connect mcp supports list or health.\n");
+  return 1;
 }
 
 function connectCommand(parsed: Parsed, io: CliIo): number {

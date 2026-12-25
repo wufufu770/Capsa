@@ -35,6 +35,7 @@ import {
   probeHostPrimitives,
   SANDBOX_ENFORCEMENT_GAP,
 } from "./probe.js";
+import { type IsolatedStdio, type StdioOpenRequest, wrapChildStdio } from "./stdio.js";
 
 const INIT_IN_SANDBOX = "/opt/capsa/sandbox-init";
 const BLOCKED_ENV =
@@ -148,6 +149,124 @@ export class LinuxSandboxBackend implements SandboxBackend {
 
   async cleanup(handle: SandboxHandle): Promise<void> {
     this.handles.delete(handle.handleId);
+  }
+
+  /** Start a long-lived stdio process inside the Linux Strong sandbox. */
+  async openStdio(handle: SandboxHandle, request: StdioOpenRequest): Promise<IsolatedStdio> {
+    const prepared = this.handles.get(handle.handleId);
+    if (!prepared) {
+      throw new SandboxCapabilityError(`Unknown sandbox handle ${handle.handleId}.`, [
+        "sandbox-handle",
+      ]);
+    }
+    await this.assertStrong();
+    if (request.argv.length === 0) {
+      throw new SandboxCapabilityError("MCP stdio argv is empty.", ["mcp-argv"]);
+    }
+    const binary = this.ensureBinary();
+    const scratch = join(
+      tmpdir(),
+      `capsa-stdio-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`,
+    );
+    mkdirSync(scratch, { recursive: true, mode: 0o700 });
+    const empty = join(scratch, "empty");
+    writeFileSync(empty, Buffer.alloc(0));
+    const cgroup = createChildCgroup();
+    const readOnly = prepared.spec.readOnly || prepared.spec.mode === "plan";
+    const extraBinds = extraCommandBinds(request.argv);
+    const bwrapArgs = buildBwrapArgs({
+      binary,
+      root: prepared.root,
+      readOnly,
+      network: prepared.spec.network ?? "deny",
+      emptyFile: empty,
+      overlays: [
+        ...hardlinkOverlays(prepared.root, empty),
+        ...restrictedOverlays(prepared.root, prepared.spec.restrictedPaths ?? [], empty),
+      ],
+    });
+    for (const bind of extraBinds) bwrapArgs.push(...bind);
+    const initArgs = [
+      "--workspace",
+      prepared.root,
+      "--access",
+      readOnly ? "ro" : "rw",
+      ...systemLandlockArgs(),
+      "--",
+      ...request.argv,
+    ];
+    for (const [key, value] of Object.entries(filterEnv(request.env ?? {}))) {
+      bwrapArgs.push("--setenv", key, value);
+    }
+    const child = spawn("bwrap", [...bwrapArgs, "--", INIT_IN_SANDBOX, ...initArgs], {
+      stdio: ["pipe", "pipe", "pipe", "pipe"],
+      detached: true,
+    });
+    const reap = async (): Promise<void> => {
+      try {
+        writeFileSync(join(cgroup, "cgroup.kill"), "1");
+      } catch {
+        // The cgroup may already be gone.
+      }
+      if (child.pid !== undefined) {
+        for (const pid of descendantPids(child.pid)) {
+          try {
+            process.kill(pid, "SIGKILL");
+          } catch {
+            // Already gone.
+          }
+        }
+      }
+      await sweepCgroup(cgroup);
+      rmSync(scratch, { recursive: true, force: true });
+    };
+    const onAbort = (): void => {
+      void reap();
+    };
+    request.signal?.addEventListener("abort", onAbort, { once: true });
+    try {
+      if (request.signal?.aborted) {
+        await reap();
+        throw new SandboxCapabilityError("MCP stdio start was aborted.", ["aborted"]);
+      }
+      const ready = await Promise.race([
+        waitForChild(child.pid),
+        new Promise<"exited">((resolve) => {
+          child.once("exit", () => resolve("exited"));
+          child.once("error", () => resolve("exited"));
+        }),
+      ]);
+      if (ready === "exited") {
+        await reap();
+        throw new SandboxCapabilityError("MCP sandbox process exited before it was ready.", [
+          "bwrap",
+        ]);
+      }
+      const pids = descendantPids(child.pid ?? 0);
+      for (const pid of pids) {
+        try {
+          writeFileSync(join(cgroup, "cgroup.procs"), String(pid));
+        } catch {
+          await reap();
+          throw new SandboxCapabilityError(`Failed to move pid ${pid} into the sandbox cgroup.`, [
+            "cgroups-v2",
+          ]);
+        }
+      }
+      const block = child.stdio[3];
+      if (block && "write" in block && "end" in block) {
+        block.write(Buffer.from("x"));
+        block.end();
+      }
+      return wrapChildStdio(child, async () => {
+        request.signal?.removeEventListener("abort", onAbort);
+        await reap();
+      });
+    } catch (error) {
+      request.signal?.removeEventListener("abort", onAbort);
+      await reap();
+      throw error;
+    }
   }
 
   private async assertStrong(): Promise<void> {
@@ -565,6 +684,32 @@ export class LinuxSandboxBackend implements SandboxBackend {
     this.binaryPath = output;
     return output;
   }
+}
+
+function extraCommandBinds(argv: readonly string[]): string[][] {
+  const binds: string[][] = [];
+  const seen = new Set<string>();
+  for (const part of argv) {
+    if (!part.startsWith("/")) continue;
+    if (
+      part.startsWith("/usr/") ||
+      part.startsWith("/bin/") ||
+      part.startsWith("/lib") ||
+      part === "/usr" ||
+      part === "/bin"
+    ) {
+      continue;
+    }
+    try {
+      const real = realpathSync(part);
+      if (seen.has(real)) continue;
+      seen.add(real);
+      binds.push(["--ro-bind", real, real]);
+    } catch {
+      // Missing command paths fail later inside the sandbox.
+    }
+  }
+  return binds;
 }
 
 function findInitSource(): string {

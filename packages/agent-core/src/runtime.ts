@@ -15,12 +15,20 @@ import {
 import { homedir } from "node:os";
 import { dirname, join, sep } from "node:path";
 import type { ModelProvider } from "@capsa/gateway";
-import { type BudgetLimits, SqliteModelGateway, SqliteToolGateway } from "@capsa/gateway";
+import {
+  type BudgetLimits,
+  imageChannelText,
+  SqliteModelGateway,
+  SqliteToolGateway,
+  storeImageArtifact,
+} from "@capsa/gateway";
 import {
   buildHardenedGitArgv,
+  createSandboxBackend,
   HARDENED_GIT_ENV,
-  LinuxSandboxBackend,
   loadLayeredPolicy,
+  loadUserHooks,
+  nativeSessionBadge,
   verifyAuditChain,
 } from "@capsa/security-kernel";
 import {
@@ -30,8 +38,11 @@ import {
   isTaskStatus,
   manifestEntry,
   manifestHandle,
+  type SandboxBackend,
+  type SandboxHandle,
   type TaintedMessage,
   type TaintLevel,
+  type ToolDefinition,
   type TrustClass,
 } from "@capsa/shared-types";
 import {
@@ -42,6 +53,7 @@ import {
   countRunningSlots,
   getCheckpoint,
   getTask,
+  insertArtifact,
   insertCheckpoint,
   insertMessage,
   insertTask,
@@ -57,6 +69,7 @@ import {
   updateCheckpointManifest,
   updateTaskStatus,
 } from "@capsa/state-store";
+import { indexUserSkills, loadUserSkill, skillIndexPrompt } from "./skills.js";
 import { createBuiltinTools, workspaceIo } from "./tools.js";
 
 export interface LoopEvent {
@@ -95,6 +108,7 @@ export interface RunRequest {
   readonly limits?: BudgetLimits;
   readonly untrusted?: readonly UntrustedContext[];
   readonly projectGuidance?: ProjectGuidanceInput;
+  readonly images?: readonly { readonly bytes: Uint8Array; readonly mime?: string }[];
 }
 
 interface Manifest {
@@ -117,7 +131,7 @@ export async function runTask(
   });
   for (const warning of layered.warnings)
     events.push({ type: "warning", message: warning.message });
-  const sandbox = new LinuxSandboxBackend();
+  const sandbox = createSandboxBackend();
   const caps = await sandbox.capabilities();
   const handle = await sandbox.prepare({
     taskId: "pending",
@@ -141,6 +155,21 @@ export async function runTask(
   const now = new Date().toISOString();
   const stat = statSync(root);
   try {
+    const skills = indexUserSkills({
+      configDir: request.paths.configDir,
+      workspaceRoot: root,
+    });
+    const hooks = loadUserHooks({
+      configDir: request.paths.configDir,
+      workspaceRoot: root,
+    });
+    for (const ignored of [...skills.ignoredWorkspace, ...hooks.ignoredWorkspaceFiles]) {
+      events.push({
+        type: "warning",
+        message: `Ignored workspace registration at ${ignored}. User-level config is authoritative.`,
+      });
+    }
+    const skillIndex = skillIndexPrompt(skills.index);
     await opened.store.immediate((db) => {
       insertTask(db, {
         taskId,
@@ -150,7 +179,7 @@ export async function runTask(
         workspaceIno: Number(stat.ino),
         userGoal: request.prompt,
         mode: request.mode ?? "exec",
-        securityBadge: caps.badge,
+        securityBadge: nativeSessionBadge(caps),
         now,
       });
     });
@@ -168,7 +197,9 @@ export async function runTask(
         taintLevel: "none",
         taintSources: [],
         contentText:
-          "You are Capsa. Use the provided tools for workspace access. Do not assume unstated permissions.",
+          skillIndex.length === 0
+            ? "You are Capsa. Use the provided tools for workspace access. Do not assume unstated permissions."
+            : `You are Capsa. Use the provided tools for workspace access. Do not assume unstated permissions.\n${skillIndex}`,
         now: new Date().toISOString(),
       });
       let nextSeq = seq + 1;
@@ -214,12 +245,43 @@ export async function runTask(
         });
         nextSeq += 1;
       }
+      for (const image of request.images ?? []) {
+        const stored = storeImageArtifact(cas, image.bytes, image.mime);
+        const artifactId = insertArtifact(db, {
+          taskId,
+          kind: "image",
+          sha256: stored.sha256,
+          byteSize: stored.byteSize,
+          trustClass: "L3",
+          taintLevel: stored.taintLevel,
+          taintSources: [],
+          origin: "image",
+          now: new Date().toISOString(),
+        });
+        insertMessage(db, {
+          taskId,
+          agentId: AGENT_ID,
+          seq: nextSeq,
+          role: "user",
+          trustClass: "L3",
+          taintLevel: stored.taintLevel,
+          taintSources: [artifactId],
+          contentText: imageChannelText(stored),
+          contentArtifactId: artifactId,
+          now: new Date().toISOString(),
+        });
+        nextSeq += 1;
+      }
     });
-    events.push({ type: "task", taskId, status: "running", badge: caps.badge });
+    events.push({ type: "task", taskId, status: "running", badge: nativeSessionBadge(caps) });
+    const registry = withPhase5Tools(
+      createBuiltinTools(workspaceIo({ root, sandbox, handle })),
+      request.paths.configDir,
+    );
     const gateway = new SqliteToolGateway({
       store: opened.store,
       cas,
-      registry: createBuiltinTools(workspaceIo({ root, sandbox, handle })),
+      registry,
       policy: layered.policy,
       policySha256: layered.sha256,
       sandbox,
@@ -251,6 +313,7 @@ export async function runTask(
       modelId: request.model,
       egressClass: request.provider.egressClass,
       gateway,
+      registry,
       model,
       sandbox,
       handle,
@@ -277,9 +340,10 @@ async function loop(input: {
   modelId: string;
   egressClass: EgressClass;
   gateway: SqliteToolGateway;
+  registry: Map<string, ToolDefinition>;
   model: SqliteModelGateway;
-  sandbox: LinuxSandboxBackend;
-  handle: Awaited<ReturnType<LinuxSandboxBackend["prepare"]>>;
+  sandbox: SandboxBackend;
+  handle: SandboxHandle;
   store: ReturnType<typeof openStateStore>["store"];
   cas: CasStore;
   machine: ReturnType<typeof createTaskStateMachine>;
@@ -342,9 +406,7 @@ async function loop(input: {
       return 0;
     }
     for (const call of calls) {
-      const tool = createBuiltinTools(
-        workspaceIo({ root: input.root, sandbox: input.sandbox, handle: input.handle }),
-      ).get(call.name);
+      const tool = input.registry.get(call.name);
       const paths =
         tool && tool.idempotencyClass !== "pure_read"
           ? pathsFor(input.root, call.name, call.arguments)
@@ -422,8 +484,8 @@ async function snapshot(
     root: string;
     store: ReturnType<typeof openStateStore>["store"];
     cas: CasStore;
-    sandbox: LinuxSandboxBackend;
-    handle: Awaited<ReturnType<LinuxSandboxBackend["prepare"]>>;
+    sandbox: SandboxBackend;
+    handle: SandboxHandle;
   },
   paths: readonly string[],
   callSeq: number,
@@ -466,8 +528,8 @@ async function recordMutation(
 }
 
 async function capsaRef(
-  sandbox: LinuxSandboxBackend,
-  handle: Awaited<ReturnType<LinuxSandboxBackend["prepare"]>>,
+  sandbox: SandboxBackend,
+  handle: SandboxHandle,
   root: string,
   name: string,
 ): Promise<string | null> {
@@ -629,7 +691,7 @@ export async function resumeTask(input: {
       userPolicyPath: join(input.paths.configDir, "policy.yaml"),
       projectPolicyPath: join(root, ".capsa", "policy.yaml"),
     });
-    const sandbox = new LinuxSandboxBackend();
+    const sandbox = createSandboxBackend();
     const handle = await sandbox.prepare({
       taskId: input.taskId,
       agentId: AGENT_ID,
@@ -643,7 +705,10 @@ export async function resumeTask(input: {
     const gateway = new SqliteToolGateway({
       store: opened.store,
       cas,
-      registry: createBuiltinTools(workspaceIo({ root, sandbox, handle })),
+      registry: withPhase5Tools(
+        createBuiltinTools(workspaceIo({ root, sandbox, handle })),
+        input.paths.configDir,
+      ),
       policy: layered.policy,
       policySha256: layered.sha256,
       sandbox,
@@ -823,7 +888,32 @@ function toTainted(row: MessageRow): TaintedMessage {
     taintLevel: asTaint(row.taint_level),
     taintSources: parseSources(row.taint_sources_json),
     ...(row.content_artifact_id ? { contentArtifactId: row.content_artifact_id } : {}),
+    ...((row.content_text ?? "").startsWith("[L3 image") ? { channelKind: "image" } : {}),
   };
+}
+
+function withPhase5Tools(
+  registry: Map<string, ToolDefinition>,
+  configDir: string,
+): Map<string, ToolDefinition> {
+  registry.set("load_skill", {
+    name: "load_skill",
+    description: "Load a user-level skill body by name.",
+    jsonSchema: {
+      type: "object",
+      properties: { name: { type: "string" } },
+      required: ["name"],
+    },
+    idempotencyClass: "pure_read",
+    requiresWriteLock: false,
+    allowedInPlanMode: true,
+    allowedInReadonlyBranch: false,
+    async execute(_ctx, args) {
+      const skill = loadUserSkill(configDir, String(args.name ?? ""));
+      return skill.body;
+    },
+  });
+  return registry;
 }
 
 function readHostFile(

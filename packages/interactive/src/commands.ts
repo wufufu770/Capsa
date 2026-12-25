@@ -1,4 +1,4 @@
-import { applyMainCompaction } from "@capsa/agent-core";
+import { applyMainCompaction, loadUserSkill } from "@capsa/agent-core";
 import {
   deactivateAllMessages,
   getTask,
@@ -10,7 +10,7 @@ import {
   updateTaskMode,
   updateTaskStatus,
 } from "@capsa/state-store";
-import { expandAtFiles, parseComposer, tagShellOutput } from "./composer.js";
+import { expandAtFiles, expandAtImages, parseComposer, tagShellOutput } from "./composer.js";
 import { buildContextPanel, contextPanelText } from "./context-panel.js";
 import type { ControlPlane } from "./control.js";
 import { loadRegistry, switchModel } from "./models.js";
@@ -39,7 +39,7 @@ const HELP = [
   "/model <id>    switch model (restricted context blocks a cloud switch)",
   "/thinking off|low|medium|high",
   "/sessions  /rewind <message-id>  /fork",
-  "/context  /compact  /goal  /undo  /clear  /help",
+  "/context  /compact  /goal  /undo  /clear  /skill <name>  /help",
 ].join("\n");
 
 export async function dispatchSlash(
@@ -65,8 +65,9 @@ export async function dispatchSlash(
     };
   }
   if (parsed.kind === "prompt") {
-    const expanded = expandAtFiles(parsed.text, hooks.files ?? []);
-    return { session, text: expanded.text, data: expanded.refs };
+    const images = expandAtImages(parsed.text);
+    const expanded = expandAtFiles(images.text, hooks.files ?? []);
+    return { session, text: expanded.text, data: { files: expanded.refs, images: images.refs } };
   }
   const [command, ...rest] = parsed.line.split(/\s+/);
   const arg = rest.join(" ").trim();
@@ -160,6 +161,15 @@ export async function dispatchSlash(
         session,
         text: `Cleared ${cleared} messages from the active context.`,
         data: { cleared },
+      };
+    }
+    case "/skill": {
+      if (arg.length === 0) return { session, text: "Usage: /skill <name>" };
+      const skill = loadUserSkill(session.configDir, arg);
+      return {
+        session,
+        text: skill.body,
+        data: { name: skill.name, trustClass: skill.trustClass },
       };
     }
     case "/connect":

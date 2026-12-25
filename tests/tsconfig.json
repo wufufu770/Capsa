@@ -19,7 +19,8 @@
       "@capsa/interactive": ["packages/interactive/src/index.ts"],
       "@capsa/cli": ["apps/cli/src/index.ts"],
       "@capsa/terminal": ["apps/terminal/src/index.ts"],
-      "@capsa/fork-join": ["packages/fork-join/src/index.ts"]
+      "@capsa/fork-join": ["packages/fork-join/src/index.ts"],
+      "@capsa/harness-adapters": ["packages/harness-adapters/src/index.ts"]
     }
   },
   "include": ["./**/*.ts"]

@@ -87,6 +87,17 @@ export class SqliteModelGateway implements ModelGateway {
       })),
     );
     const maxTaintInContext = maxTaint([req.maxTaintInContext, inherited.taintLevel]);
+    const hasImage = req.messages.some((message) => message.channelKind === "image");
+    if (hasImage && this.options.provider.supportsVision !== true) {
+      await this.audit(req.taskId, req.agentId, "model.vision_unsupported", {
+        provider: req.providerId,
+        model: req.modelId,
+      });
+      throw new CapsaError(
+        "VISION_UNSUPPORTED",
+        `Provider ${req.providerId} does not accept image inputs. Capsa will not drop the L3 image silently.`,
+      );
+    }
     try {
       assertTaintFitsEgress({ taintLevel: maxTaintInContext, egressClass });
     } catch (error) {

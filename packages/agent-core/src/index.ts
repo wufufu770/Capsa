@@ -16,6 +16,14 @@ export type {
   UntrustedContext,
 } from "./runtime.js";
 export { resumeTask, runTask, statusTask, undoTask } from "./runtime.js";
+export type { SkillBody, SkillCatalog, SkillIndexEntry } from "./skills.js";
+export {
+  indexUserSkills,
+  loadUserSkill,
+  SkillTrustError,
+  skillIndexPrompt,
+  skillPrefixHash,
+} from "./skills.js";
 export { pinSnapshot, snapshotManifest, storeRedactedSnapshot } from "./snapshot.js";
 export type { WorkspaceIo } from "./tools.js";
 export { createBuiltinTools, workspaceIo } from "./tools.js";

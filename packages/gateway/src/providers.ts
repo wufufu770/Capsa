@@ -33,6 +33,7 @@ export interface ProviderRequest {
 export interface ModelProvider {
   readonly id: string;
   readonly egressClass: EgressClass;
+  readonly supportsVision?: boolean;
   stream(request: ProviderRequest): AsyncIterable<ProviderEvent>;
 }
 

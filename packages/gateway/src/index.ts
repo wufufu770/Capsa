@@ -35,6 +35,15 @@ export function planRecovery(input: {
   };
 }
 
+export type { StoredImage, ValidatedImage } from "./images.js";
+export {
+  assertDeclaredMime,
+  detectImage,
+  IMAGE_MAX_BYTES,
+  ImageInputError,
+  imageChannelText,
+  storeImageArtifact,
+} from "./images.js";
 export type { BudgetLimits, ModelGatewayOptions } from "./model-gateway.js";
 export { BudgetExhaustedError, SqliteModelGateway } from "./model-gateway.js";
 export { isReadOnlyArgv, planSandboxMount } from "./plan-mode.js";

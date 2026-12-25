@@ -16,7 +16,13 @@ export function describeInteractive(): typeof INTERACTIVE {
 export type { SlashResult, SlashSession } from "./commands.js";
 export { activeTranscript, cancelTask, dispatchSlash, rememberUserMessage } from "./commands.js";
 export type { ComposerInput, FileReference } from "./composer.js";
-export { completeAt, expandAtFiles, parseComposer, tagShellOutput } from "./composer.js";
+export {
+  completeAt,
+  expandAtFiles,
+  expandAtImages,
+  parseComposer,
+  tagShellOutput,
+} from "./composer.js";
 export { buildContextPanel, contextPanelText } from "./context-panel.js";
 export type { ControlEvent } from "./control.js";
 export { ControlPlane } from "./control.js";

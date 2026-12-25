@@ -322,6 +322,26 @@ export class SqliteToolGateway implements ToolGateway {
     target: string;
   } {
     const vars = { workspace: this.options.workspaceRoot, home: this.options.home };
+    if (tool.name === "load_skill") {
+      return {
+        decision: "ALLOW",
+        reason: "User-level skill bodies load on demand.",
+        taintLevel: "none",
+        sources: [],
+        actionKind: "skill.read",
+        target: String(args.name ?? ""),
+      };
+    }
+    if (tool.name.startsWith("mcp__")) {
+      return {
+        decision: this.options.policy.defaultDecision === "DENY" ? "DENY" : "ASK",
+        reason: "MCP tools are untrusted and require policy approval.",
+        taintLevel: "none",
+        sources: [],
+        actionKind: "mcp",
+        target: tool.name,
+      };
+    }
     if (tool.name === "run_command") {
       const argv = Array.isArray(args.argv) ? args.argv.map((part) => String(part)) : [];
       const evaluated = evaluateProcess({ policy: this.options.policy, argv });
