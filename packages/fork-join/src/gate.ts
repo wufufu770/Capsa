@@ -1,115 +1,137 @@
-import { coreTokenCount, resolveCapsuleBudget } from "./capsule.js";
-import {
-  type CapsuleDecision,
-  type CollaborationConfig,
-  type DelegateRequest,
-  EXPLORATION_TOKEN_CAP,
-  EXPLORATION_WINDOW_RATIO,
-  STAGE_B_RATIO,
-} from "./types.js";
+import type { DelegateArgs } from "./capsule.ts";
+import { CORE_RATIO_LIMIT, maxCapsuleBudget } from "./capsule.ts";
+import { clampMaxLiveAgents, isValidTokenCount } from "@capsa/shared-types";
 
-export interface GateInput {
-  readonly config: CollaborationConfig;
-  readonly requester: "main" | "branch";
-  readonly delegate: DelegateRequest;
-  readonly explorationTokens: number;
-  readonly window: number;
-  readonly l0: string;
-  readonly decisions: readonly CapsuleDecision[];
-  readonly expandedFiles: number;
-  readonly readSetDenied: boolean;
-  readonly userDelegationIntent: boolean;
-  readonly taskTokensRemaining: number;
-  readonly spawnTokensSpent: number;
-  readonly taskTokenBudget: number;
-  readonly liveBranches: number;
-  readonly spawnsUsed: number;
-  readonly breakerTripped: boolean;
+/**
+ * Delegation Gate (spec §3.3). Fully deterministic; no model calls.
+ *
+ * V0.1b rule:
+ *  - trigger  : E >= min(0.25 * window, 32768) OR explicit user delegation intent
+ *  - required : core <= 0.70 * capsule_budget, write_set empty, read_set non-empty
+ *               and valid, budget sufficient, spawn budget + free slot available,
+ *               breaker not tripped, caller is Main (max_delegation_depth = 0)
+ */
+export interface DelegationGateInput {
+  delegate: DelegateArgs;
+  /** Expanded read_set files, already filtered by deny/restricted. */
+  expandedFiles: { path: string; tokenEstimate: number }[];
+  /** Expansion rejection from readset expansion (if any). */
+  expansionError?: { code: string; reason: string };
+  /** Main's effective window. */
+  window: number;
+  /** Branch effective window (for capsule budget cap); defaults to window. */
+  branchWindow?: number;
+  /** Non-truncatable core token estimate (L0 + D + L2). */
+  capsuleCoreTokens: number;
+  /** Requested capsule budget in tokens (default 12K). */
+  capsuleBudgetTokens?: number;
+  /** Task remaining token budget. */
+  budgetRemainingTokens: number;
+  /** Tokens requested for the branch itself. */
+  branchBudgetTokens: number;
+  /** Estimated independent Stage B reconciliation budget. */
+  stageBBudgetTokens?: number;
+  spawnsUsed: number;
+  maxSpawnsPerTask: number;
+  /** Live agents INCLUDING Main. */
+  liveAgents: number;
+  maxLiveAgents: number;
+  breakerTripped: boolean;
+  userDelegationIntent?: boolean;
+  callerRole?: "main" | "worker" | "reviewer";
+  /** Optional override of trigger threshold floor (tests). */
+  minExplorationTokens?: number;
 }
 
-export interface GateAllow {
-  readonly ok: true;
-  readonly capsuleBudget: number;
-  readonly branchBudget: number;
-  readonly stageBReserve: number;
+export interface DelegationGateVerdict {
+  allowed: boolean;
+  code: "allowed" | string;
+  reason: string;
+  /** E: effective exploration tokens (capped at 2 * window). */
+  explorationTokens: number;
+  triggerMet: boolean;
+  capsuleBudget: number;
+  capsuleCoreTokens: number;
+  readSetFiles: number;
 }
 
-export interface GateDeny {
-  readonly ok: false;
-  readonly reason: string;
-  readonly message: string;
-}
+export const MAX_EXPLORATION_CAP = 32_768;
 
-export function explorationTrigger(window: number): number {
-  return Math.min(EXPLORATION_WINDOW_RATIO * window, EXPLORATION_TOKEN_CAP);
-}
+export function evaluateDelegationGate(input: DelegationGateInput): DelegationGateVerdict {
+  const branchWindow = input.branchWindow ?? input.window;
+  const maxBudget = maxCapsuleBudget(branchWindow);
+  const requestedBudget = input.capsuleBudgetTokens ?? input.delegate.capsuleBudgetTokens ?? 12_000;
+  const capsuleBudget = Math.min(requestedBudget, maxBudget);
+  const rawE = input.expandedFiles.reduce((sum, f) => sum + Math.max(0, f.tokenEstimate), 0);
+  const explorationTokens = Math.min(rawE, 2 * input.window);
+  const threshold = input.minExplorationTokens ?? Math.min(0.25 * input.window, MAX_EXPLORATION_CAP);
+  const triggerMet = input.userDelegationIntent === true || explorationTokens >= threshold;
 
-export function evaluateGate(input: GateInput): GateAllow | GateDeny {
-  if (!input.config.enabled) {
-    return { ok: false, reason: "collaboration_disabled", message: "Fork-join is not loaded." };
-  }
-  if (input.requester !== "main" || input.config.maxDelegationDepth !== 0) {
-    return { ok: false, reason: "not_main", message: "Only the main agent can delegate." };
+  const base = {
+    explorationTokens,
+    triggerMet,
+    capsuleBudget,
+    capsuleCoreTokens: input.capsuleCoreTokens,
+    readSetFiles: input.expandedFiles.length,
+  };
+  const deny = (code: string, reason: string): DelegationGateVerdict => ({ allowed: false, code, reason, ...base });
+
+  if ((input.callerRole ?? "main") !== "main") {
+    return deny("delegation_depth_exceeded", "subagents cannot delegate (max_delegation_depth = 0)");
   }
   if (input.breakerTripped) {
-    return { ok: false, reason: "breaker", message: "The delegation breaker is open." };
+    return deny("circuit_breaker_tripped", "delegation circuit breaker is tripped for this task");
   }
   if (input.delegate.writeSet.length > 0) {
-    return {
-      ok: false,
-      reason: "write_set_not_empty",
-      message: "A read-only branch requires an empty write set.",
-    };
+    return deny("write_set_not_allowed", "V0.1b read-only branches require an empty write_set");
   }
-  if (input.readSetDenied || input.expandedFiles === 0) {
-    return {
-      ok: false,
-      reason: input.readSetDenied ? "read_set_denied" : "read_set_empty",
-      message: "read_set is empty or hits a denied path.",
-    };
+  if (input.expansionError) {
+    return deny(input.expansionError.code, input.expansionError.reason);
   }
-  const triggered =
-    input.userDelegationIntent || input.explorationTokens >= explorationTrigger(input.window);
-  if (!triggered) {
-    return {
-      ok: false,
-      reason: "trigger_not_met",
-      message: "The read set is below the delegation threshold.",
-    };
+  if (input.expandedFiles.length === 0) {
+    return deny("read_set_empty", "read_set expanded to zero files");
   }
-  const capsuleBudget = resolveCapsuleBudget(input.delegate.capsuleBudgetTokens, input.window);
-  const core = coreTokenCount({
-    l0: input.l0,
-    decisions: input.decisions.filter((item) => item.status === "active"),
-    delegate: input.delegate,
-  });
-  if (core > 0.7 * capsuleBudget) {
-    return {
-      ok: false,
-      reason: "core_exceeds_budget",
-      message: "核心指令/brief 过大，请收窄子任务",
-    };
+  if (requestedBudget > maxBudget) {
+    return deny("capsule_budget_exceeded", `capsule_budget_tokens ${requestedBudget} exceeds limit ${maxBudget} = min(24K, 10% of branch window)`);
   }
-  const stageBReserve = Math.max(1, Math.floor(input.taskTokenBudget * STAGE_B_RATIO));
-  const spawnCap = Math.floor(input.config.spawnTokenBudgetRatio * input.taskTokenBudget);
-  const requested = input.delegate.budgetTokens ?? Math.min(60_000, spawnCap);
-  const branchBudget = Math.max(0, Math.min(requested, spawnCap - input.spawnTokensSpent));
-  if (branchBudget <= 0 || input.spawnTokensSpent + branchBudget > spawnCap) {
-    return { ok: false, reason: "budget", message: "The spawn token budget is exhausted." };
+  if (input.capsuleCoreTokens > CORE_RATIO_LIMIT * capsuleBudget) {
+    return deny(
+      "capsule_core_too_large",
+      `core instructions/brief (${input.capsuleCoreTokens} tok) exceed 70% of capsule budget (${capsuleBudget} tok); narrow the subtask`,
+    );
   }
-  if (input.taskTokensRemaining < branchBudget + stageBReserve) {
-    return {
-      ok: false,
-      reason: "budget",
-      message: "The task token budget cannot cover the branch.",
-    };
+  if (!triggerMet) {
+    return deny(
+      "delegation_threshold_not_met",
+      `exploration ${explorationTokens} tok < threshold ${Math.floor(threshold)} tok and no explicit user delegation intent`,
+    );
   }
-  if (input.spawnsUsed >= input.config.maxSpawnsPerTask) {
-    return { ok: false, reason: "spawn_budget", message: "The spawn budget is exhausted." };
+  if (!isValidTokenCount(input.branchBudgetTokens) || (input.stageBBudgetTokens !== undefined && !isValidTokenCount(input.stageBBudgetTokens))) {
+    return deny("budget_invalid", "branch/stage B budget must be a non-negative safe integer token count");
   }
-  // Main occupies one slot. One more branch must still fit under max_live_agents.
-  if (input.liveBranches + 1 >= input.config.maxLiveAgents) {
-    return { ok: false, reason: "slot_exhausted", message: "No concurrent slot is free." };
+  if (input.budgetRemainingTokens !== Number.POSITIVE_INFINITY && !isValidTokenCount(input.budgetRemainingTokens)) {
+    return deny("budget_invalid", "task remaining budget " + String(input.budgetRemainingTokens) + " is not a valid token count");
   }
-  return { ok: true, capsuleBudget, branchBudget, stageBReserve };
+  const stageB = input.stageBBudgetTokens ?? Math.ceil(input.branchBudgetTokens * 0.08);
+  if (input.budgetRemainingTokens < input.branchBudgetTokens + stageB) {
+    return deny(
+      "budget_insufficient",
+      `remaining budget ${input.budgetRemainingTokens} < branch ${input.branchBudgetTokens} + stage B ${stageB}`,
+    );
+  }
+  if (input.spawnsUsed >= input.maxSpawnsPerTask) {
+    return deny("spawn_budget_exhausted", `spawn budget exhausted (${input.spawnsUsed}/${input.maxSpawnsPerTask})`);
+  }
+  // Defense in depth: even if a caller passes an unclamped limit, the gate
+  // never admits more than the hard limit of 3 live agents (Main included).
+  const maxLiveAgents = clampMaxLiveAgents(input.maxLiveAgents, "delegation gate").value;
+  if (input.liveAgents >= maxLiveAgents) {
+    return deny("no_free_slot", `all ${maxLiveAgents} concurrent agent slots are in use`);
+  }
+  return {
+    allowed: true,
+    code: "allowed",
+    reason: input.userDelegationIntent ? "explicit user delegation intent" : `exploration ${explorationTokens} tok >= threshold ${Math.floor(threshold)} tok`,
+    ...base,
+  };
 }

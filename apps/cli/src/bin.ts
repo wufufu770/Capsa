@@ -1,5 +1,11 @@
 #!/usr/bin/env node
-import { runCli } from "./index.js";
+import { runCli } from "./cli.ts";
 
-const code = await runCli(process.argv.slice(2));
-process.exit(code);
+runCli(process.argv.slice(2))
+  .then((code) => {
+    process.exitCode = code;
+  })
+  .catch((err) => {
+    process.stderr.write(`fatal: ${err instanceof Error ? err.stack ?? err.message : String(err)}\n`);
+    process.exitCode = 1;
+  });

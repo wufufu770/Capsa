@@ -1,182 +1,295 @@
-import { CAPSA_PRODUCT, CapsaError } from "@capsa/shared-types";
+/**
+ * Design tokens (spec §10.2).
+ *
+ * Dark and Light palettes with hex values and 256-color indices, plus an
+ * `ansi()` helper that degrades to plain text under NO_COLOR.
+ */
+import { existsSync, readFileSync } from "node:fs";
+import { parse as parseYaml } from "yaml";
 
-export const MARK = CAPSA_PRODUCT.mark;
-
-export type ThemeName = "auto" | "dark" | "light";
-export type ColorMode = "dark" | "light" | "no_color";
-
-export interface ColorValue {
-  readonly hex: string;
-  readonly ansi256: number;
+export interface ThemeTokens {
+  fg: { primary: string; secondary: string; muted: string };
+  accent: { brand: string; plan: string };
+  sem: { ok: string; warn: string; orange: string; danger: string };
+  surface: { subtle: string };
 }
 
-export interface DesignToken {
-  readonly id: string;
-  readonly purpose: string;
-  readonly dark: ColorValue;
-  readonly light: ColorValue;
-  readonly noColor: string;
+/** A token color: hex for truecolor, 256-color index for indexed output. */
+export interface TokenColor {
+  hex: string;
+  ansi256: number;
 }
 
-export const DESIGN_TOKENS = {
-  fgPrimary: token(
-    "fg.primary",
-    "正文、用户输入、核心结论",
-    ["#E6EDF3", 254],
-    ["#1F2328", 235],
-    "默认前景色",
-  ),
-  fgSecondary: token(
-    "fg.secondary",
-    "元信息、文件路径、时间戳",
-    ["#8B949E", 245],
-    ["#57606A", 241],
-    "普通文本",
-  ),
-  fgMuted: token(
-    "fg.muted",
-    "折叠思考摘要、细分隔线",
-    ["#484F58", 239],
-    ["#9CA3AF", 247],
-    "Dim / 细线",
-  ),
-  accentBrand: token(
-    "accent.brand",
-    "品牌标记、当前焦点、光标、EXEC 胶囊、选中项",
-    [CAPSA_PRODUCT.accentDark, 73],
-    [CAPSA_PRODUCT.accentLight, 30],
-    "Bold + 反显",
-  ),
-  accentPlan: token(
-    "accent.plan",
-    "PLAN 只读模式胶囊",
-    ["#A371F7", 141],
-    ["#8250DF", 98],
-    "[PLAN] 粗体",
-  ),
-  semOk: token(
-    "sem.ok",
-    "Headroom Green、ALLOW、成功、diff 新增行",
-    ["#3FB950", 71],
-    ["#1A7F37", 28],
-    "✓ / +",
-  ),
-  semWarn: token(
-    "sem.warn",
-    "Headroom Yellow、ASK、警告、limited 沙箱",
-    ["#D29922", 178],
-    ["#9A6700", 136],
-    "◆ / !",
-  ),
-  semOrange: token(
-    "sem.orange",
-    "Headroom Orange、medium 风险",
-    ["#DB6D28", 166],
-    ["#BC4C00", 130],
-    "[!]",
-  ),
-  semDanger: token(
-    "sem.danger",
-    "Headroom Red、DENY、失败、diff 删除行",
-    ["#F85149", 203],
-    ["#CF222E", 160],
-    "✕ / -",
-  ),
-  surfaceSubtle: token(
-    "surface.subtle",
-    "内联审批卡片、浮层选中行",
-    ["#161B22", 234],
-    ["#F6F8FA", 255],
-    "左侧 │ 标示",
-  ),
-} as const satisfies Record<string, DesignToken>;
-
-export interface ThemeEnv {
-  readonly NO_COLOR?: string;
-  readonly CAPSA_THEME?: string;
-  readonly COLORTERM?: string;
+export interface ThemePalette {
+  fg: { primary: TokenColor; secondary: TokenColor; muted: TokenColor };
+  accent: { brand: TokenColor; plan: TokenColor };
+  sem: { ok: TokenColor; warn: TokenColor; orange: TokenColor; danger: TokenColor };
+  surface: { subtle: TokenColor };
 }
 
-export interface ResolveThemeInput {
-  readonly requested?: ThemeName;
-  readonly env?: ThemeEnv;
-  /** Supplied by the rendering engine after an OSC 11 probe. Phase 0 does not probe. */
-  readonly detectedBackground?: "dark" | "light";
-}
+export type ThemeMode = "dark" | "light" | "none";
 
 export interface ResolvedTheme {
-  readonly mode: ColorMode;
-  readonly source:
-    | "NO_COLOR"
-    | "CAPSA_THEME"
-    | "requested"
-    | "detected-background"
-    | "auto-default";
-  readonly truecolor: boolean;
-  readonly accentHex: string | null;
+  mode: ThemeMode;
+  tokens: ThemeTokens;
+  palette: ThemePalette;
+  ansi(color: string, text: string): string;
 }
 
-export function resolveTheme(input: ResolveThemeInput = {}): ResolvedTheme {
-  const env = input.env ?? {};
-  const truecolor = env.COLORTERM === "truecolor";
+/** Hex overrides for any token, loaded from `ui.yaml` or `themes/<name>.yaml|json`. */
+export interface ThemePaletteOverrides {
+  fg?: Partial<Record<"primary" | "secondary" | "muted", string>>;
+  accent?: Partial<Record<"brand" | "plan", string>>;
+  sem?: Partial<Record<"ok" | "warn" | "orange" | "danger", string>>;
+  surface?: Partial<Record<"subtle", string>>;
+}
+
+export interface ResolveThemeOptions {
+  env?: NodeJS.ProcessEnv;
+  terminalBackground?: "dark" | "light";
+  /** "auto" | "dark" | "light" or a custom theme name resolved by the caller via `palette`. */
+  configTheme?: string;
+  /** Explicit base palette (e.g. a custom theme loaded from `themes/`). */
+  palette?: ThemePalette;
+  /** Hex overrides merged onto the base palette. */
+  overrides?: ThemePaletteOverrides;
+}
+
+const tok = (hex: string, ansi256: number): TokenColor => ({ hex, ansi256 });
+
+export const DARK_PALETTE: ThemePalette = {
+  fg: {
+    primary: tok("#E6EDF3", 254),
+    secondary: tok("#8B949E", 245),
+    muted: tok("#484F58", 239),
+  },
+  accent: { brand: tok("#4FB3A9", 73), plan: tok("#A371F7", 141) },
+  sem: {
+    ok: tok("#3FB950", 71),
+    warn: tok("#D29922", 178),
+    orange: tok("#DB6D28", 166),
+    danger: tok("#F85149", 203),
+  },
+  surface: { subtle: tok("#161B22", 234) },
+};
+
+export const LIGHT_PALETTE: ThemePalette = {
+  fg: {
+    primary: tok("#1F2328", 235),
+    secondary: tok("#57606A", 241),
+    muted: tok("#9CA3AF", 247),
+  },
+  accent: { brand: tok("#1F7A72", 30), plan: tok("#8250DF", 98) },
+  sem: {
+    ok: tok("#1A7F37", 28),
+    warn: tok("#9A6700", 136),
+    orange: tok("#BC4C00", 130),
+    danger: tok("#CF222E", 160),
+  },
+  surface: { subtle: tok("#F6F8FA", 255) },
+};
+
+/** Flatten a palette to the plain-hex ThemeTokens shape. */
+export function tokensOf(palette: ThemePalette): ThemeTokens {
+  return {
+    fg: {
+      primary: palette.fg.primary.hex,
+      secondary: palette.fg.secondary.hex,
+      muted: palette.fg.muted.hex,
+    },
+    accent: { brand: palette.accent.brand.hex, plan: palette.accent.plan.hex },
+    sem: {
+      ok: palette.sem.ok.hex,
+      warn: palette.sem.warn.hex,
+      orange: palette.sem.orange.hex,
+      danger: palette.sem.danger.hex,
+    },
+    surface: { subtle: palette.surface.subtle.hex },
+  };
+}
+
+/** Find a TokenColor by hex across the palette (used by ansi()). */
+function findToken(palette: ThemePalette, hex: string): TokenColor | undefined {
+  const all: TokenColor[] = [
+    palette.fg.primary,
+    palette.fg.secondary,
+    palette.fg.muted,
+    palette.accent.brand,
+    palette.accent.plan,
+    palette.sem.ok,
+    palette.sem.warn,
+    palette.sem.orange,
+    palette.sem.danger,
+    palette.surface.subtle,
+  ];
+  return all.find((t) => t.hex.toLowerCase() === hex.toLowerCase());
+}
+
+function hexToRgb(hex: string): [number, number, number] {
+  const clean = hex.replace(/^#/, "");
+  return [
+    parseInt(clean.slice(0, 2), 16),
+    parseInt(clean.slice(2, 4), 16),
+    parseInt(clean.slice(4, 6), 16),
+  ];
+}
+
+export function resolveTheme(opts: ResolveThemeOptions = {}): ResolvedTheme {
+  const env = opts.env ?? process.env;
   if (env.NO_COLOR !== undefined) {
-    return { mode: "no_color", source: "NO_COLOR", truecolor, accentHex: null };
-  }
-  const fromEnv = env.CAPSA_THEME === undefined ? undefined : parseThemeName(env.CAPSA_THEME);
-  const requested = fromEnv ?? input.requested ?? "auto";
-  if (requested === "dark" || requested === "light") {
     return {
-      mode: requested,
-      source: fromEnv === undefined ? "requested" : "CAPSA_THEME",
-      truecolor,
-      accentHex: requested === "dark" ? CAPSA_PRODUCT.accentDark : CAPSA_PRODUCT.accentLight,
+      mode: "none",
+      tokens: tokensOf(DARK_PALETTE),
+      palette: DARK_PALETTE,
+      ansi: (_color, text) => text,
     };
   }
-  if (input.detectedBackground !== undefined) {
-    return {
-      mode: input.detectedBackground,
-      source: "detected-background",
-      truecolor,
-      accentHex:
-        input.detectedBackground === "dark" ? CAPSA_PRODUCT.accentDark : CAPSA_PRODUCT.accentLight,
-    };
-  }
+  const envTheme = env.CAPSA_THEME?.trim().toLowerCase();
+  const requested =
+    envTheme === "dark" || envTheme === "light"
+      ? envTheme
+      : opts.palette
+        ? (opts.configTheme === "light" ? "light" : "dark")
+        : opts.configTheme && opts.configTheme !== "auto" && (opts.configTheme === "dark" || opts.configTheme === "light")
+          ? opts.configTheme
+          : opts.terminalBackground ?? "dark";
+  const mode: "dark" | "light" = requested === "light" ? "light" : "dark";
+  const base = opts.palette ?? (mode === "dark" ? DARK_PALETTE : LIGHT_PALETTE);
+  const palette = opts.overrides ? applyPaletteOverrides(base, opts.overrides) : base;
+  const truecolor = env.COLORTERM === "truecolor";
   return {
-    mode: "dark",
-    source: "auto-default",
-    truecolor,
-    accentHex: CAPSA_PRODUCT.accentDark,
+    mode,
+    tokens: tokensOf(palette),
+    palette,
+    ansi: (color, text) => {
+      const token = findToken(palette, color);
+      if (!token) return text;
+      if (truecolor) {
+        const [r, g, b] = hexToRgb(token.hex);
+        return `\x1b[38;2;${r};${g};${b}m${text}\x1b[0m`;
+      }
+      return `\x1b[38;5;${token.ansi256}m${text}\x1b[0m`;
+    },
   };
 }
 
-export function resolveThemeFromProcess(requested?: ThemeName): ResolvedTheme {
-  const env: { NO_COLOR?: string; CAPSA_THEME?: string; COLORTERM?: string } = {};
-  if (process.env.NO_COLOR !== undefined) env.NO_COLOR = process.env.NO_COLOR;
-  if (process.env.CAPSA_THEME !== undefined) env.CAPSA_THEME = process.env.CAPSA_THEME;
-  if (process.env.COLORTERM !== undefined) env.COLORTERM = process.env.COLORTERM;
-  return resolveTheme(requested === undefined ? { env } : { requested, env });
+const HEX_RE = /^#[0-9a-fA-F]{6}$/;
+
+/** Approximate a 6-digit hex color with the xterm 256-color cube. */
+export function hexToAnsi256(hex: string): number {
+  const [r, g, b] = hexToRgb(hex);
+  const q = (v: number): number => Math.round((v / 255) * 5);
+  return 16 + 36 * q(r) + 6 * q(g) + q(b);
 }
 
-function parseThemeName(value: string): ThemeName {
-  if (value === "auto" || value === "dark" || value === "light") return value;
-  throw new CapsaError(
-    "INVALID_THEME",
-    `CAPSA_THEME must be auto, dark, or light. Received "${value}".`,
-  );
+function colorFromHex(hex: string): TokenColor | null {
+  if (!HEX_RE.test(hex)) return null;
+  return { hex: hex.toLowerCase(), ansi256: hexToAnsi256(hex) };
 }
 
-function token(
-  id: string,
-  purpose: string,
-  dark: readonly [string, number],
-  light: readonly [string, number],
-  noColor: string,
-): DesignToken {
-  return {
-    id,
-    purpose,
-    dark: { hex: dark[0], ansi256: dark[1] },
-    light: { hex: light[0], ansi256: light[1] },
-    noColor,
+/** Merge hex overrides onto a base palette (returns the base object when nothing changes). */
+export function applyPaletteOverrides(base: ThemePalette, overrides: ThemePaletteOverrides): ThemePalette {
+  const next: ThemePalette = {
+    fg: { ...base.fg },
+    accent: { ...base.accent },
+    sem: { ...base.sem },
+    surface: { ...base.surface },
   };
+  const set = (group: Record<string, TokenColor>, key: string, value: unknown): void => {
+    if (typeof value !== "string") return;
+    const color = colorFromHex(value.trim());
+    if (color) group[key] = color;
+  };
+  if (overrides.fg) for (const [k, v] of Object.entries(overrides.fg)) set(next.fg as unknown as Record<string, TokenColor>, k, v);
+  if (overrides.accent) for (const [k, v] of Object.entries(overrides.accent)) set(next.accent as unknown as Record<string, TokenColor>, k, v);
+  if (overrides.sem) for (const [k, v] of Object.entries(overrides.sem)) set(next.sem as unknown as Record<string, TokenColor>, k, v);
+  if (overrides.surface) for (const [k, v] of Object.entries(overrides.surface)) set(next.surface as unknown as Record<string, TokenColor>, k, v);
+  return next;
 }
+
+/** Parse a theme override document (YAML or JSON) into hex overrides. */
+export function parseThemeOverrides(raw: unknown): { overrides: ThemePaletteOverrides; base?: "dark" | "light"; warnings: string[] } {
+  const warnings: string[] = [];
+  const overrides: ThemePaletteOverrides = {};
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    return { overrides, warnings: ["theme: expected a mapping of token groups"] };
+  }
+  const doc = raw as Record<string, unknown>;
+  const root = typeof doc.colors === "object" && doc.colors !== null ? (doc.colors as Record<string, unknown>) : doc;
+  const base = doc.base === "light" ? "light" : doc.base === "dark" ? "dark" : undefined;
+  const readGroup = (name: string, allowed: readonly string[]): void => {
+    const group = root[name];
+    if (group === undefined) return;
+    if (typeof group !== "object" || group === null || Array.isArray(group)) {
+      warnings.push(`theme: '${name}' must be a mapping`);
+      return;
+    }
+    const out: Record<string, string> = {};
+    for (const [key, value] of Object.entries(group as Record<string, unknown>)) {
+      if (!allowed.includes(key)) continue;
+      const hex = typeof value === "string" ? value : typeof value === "object" && value !== null && typeof (value as { hex?: unknown }).hex === "string" ? String((value as { hex: string }).hex) : undefined;
+      if (!hex || !HEX_RE.test(hex.trim())) {
+        warnings.push(`theme: ${name}.${key} must be a #RRGGBB hex color`);
+        continue;
+      }
+      out[key] = hex.trim().toLowerCase();
+    }
+    if (Object.keys(out).length > 0) (overrides as Record<string, unknown>)[name] = out;
+  };
+  readGroup("fg", ["primary", "secondary", "muted"]);
+  readGroup("accent", ["brand", "plan"]);
+  readGroup("sem", ["ok", "warn", "orange", "danger"]);
+  readGroup("surface", ["subtle"]);
+  return { overrides, ...(base ? { base } : {}), warnings };
+}
+
+export interface LoadedTheme {
+  palette: ThemePalette;
+  overrides: ThemePaletteOverrides;
+  base: "dark" | "light";
+  warnings: string[];
+}
+
+/** Load a theme override file (`themes/<name>.yaml|yml|json`) merged onto the dark or light base palette. */
+export function loadThemeFile(filePath: string, fallbackBase: "dark" | "light" = "dark"): LoadedTheme | null {
+  try {
+    if (!existsSync(filePath)) return null;
+    const raw = parseYaml(readFileSync(filePath, "utf8")) as unknown;
+    const parsed = parseThemeOverrides(raw);
+    const base = parsed.base ?? fallbackBase;
+    const basePalette = base === "light" ? LIGHT_PALETTE : DARK_PALETTE;
+    return {
+      palette: applyPaletteOverrides(basePalette, parsed.overrides),
+      overrides: parsed.overrides,
+      base,
+      warnings: parsed.warnings,
+    };
+  } catch (err) {
+    return { palette: DARK_PALETTE, overrides: {}, base: fallbackBase, warnings: [`theme: ${err instanceof Error ? err.message : String(err)}`] };
+  }
+}
+
+/** Resolve a named custom theme from a themes directory (yaml/yml/json). */
+export function loadNamedTheme(themesDir: string, name: string, fallbackBase: "dark" | "light" = "dark"): LoadedTheme | null {
+  for (const ext of [".yaml", ".yml", ".json"]) {
+    const file = `${themesDir}/${name}${ext}`;
+    if (!existsSync(file)) continue;
+    return loadThemeFile(file, fallbackBase);
+  }
+  return null;
+}
+
+export function contrastRatio(hex1: string, hex2: string): number {
+  const luminance = (hex: string): number => {
+    const channels = hexToRgb(hex).map((c) => {
+      const s = c / 255;
+      return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+    });
+    return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2];
+  };
+  const l1 = luminance(hex1);
+  const l2 = luminance(hex2);
+  return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+}
+
+export const CONTRAST_MIN = 4.5;

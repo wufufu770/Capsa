@@ -1,174 +1,241 @@
-import {
-  FORBIDDEN_HANDOFF_KEYS,
-  type HandoffClaim,
-  type Impact,
-  type ParsedEvidenceRef,
-} from "./types.js";
+import type { HandoffClaim, HandoffRaw } from "@capsa/shared-types";
 
-const IMPACTS = new Set<Impact>(["low", "medium", "high"]);
-const CLAIM_TYPES = new Set(["observed", "inferred", "hypothesis"]);
-const REF = /^snapshot:\/\/([^/\s]+)\/([^#\s]+)#L(\d+)(?:-L?(\d+))?$/u;
+export type ClaimType = "observed" | "inferred" | "hypothesis";
 
-export function parseEvidenceRef(ref: string): ParsedEvidenceRef | null {
-  const match = REF.exec(ref);
-  if (!match) return null;
-  const snapshotId = match[1];
-  const path = match[2];
-  const startText = match[3];
-  if (!snapshotId || !path || !startText) return null;
-  const startLine = Number(startText);
-  const endLine = match[4] ? Number(match[4]) : startLine;
-  if (
-    !Number.isInteger(startLine) ||
-    !Number.isInteger(endLine) ||
-    startLine < 1 ||
-    endLine < startLine
-  ) {
-    return null;
-  }
-  if (path.split("/").includes("..") || path.startsWith("/")) return null;
-  return { snapshotId, path, startLine, endLine };
+/** Wire-level claim as submitted by a Branch (schema_version 2, spec §5.2). */
+export interface RawClaim {
+  claim_id: string;
+  claim_type: ClaimType;
+  statement: string;
+  /** Optional reasoning / basis explaining how this claim was derived. */
+  basis?: string;
+  rationale?: string;
+  quote?: string;
+  evidence_refs: string[];
+  confidence?: "high" | "medium" | "low";
+  declared_impact?: "low" | "medium" | "high";
+  depends_on: string[];
+  ruled_out_alternatives?: unknown;
+  source_span?: unknown;
 }
 
-export interface ParsedHandoff {
-  readonly summary: string;
-  readonly claims: readonly HandoffClaim[];
-  readonly changedFiles: readonly string[];
+export interface RawHandoff {
+  schema_version?: number;
+  branch_id: string;
+  capsule_id?: string;
+  status?: "completed" | "partial" | "budget_exhausted" | "failed" | "cancelled";
+  summary: string;
+  /** Top-level rationale / basis for the branch's findings. */
+  basis?: string;
+  rationale?: string;
+  claims: RawClaim[];
+  /** Explicit unverified assumptions that must not enter Task Anchor as verified facts. */
+  unverified_assumptions?: string[];
+  /** Remaining / unfinished work items. */
+  open_items?: string[];
+  contradictions?: unknown[];
+  unresolved_questions?: unknown[];
+  changed_files?: string[];
+  artifacts?: unknown[];
+  suggested_next_actions?: unknown[];
+  usage?: Record<string, unknown>;
 }
 
-export type SchemaParse =
-  | { readonly ok: true; readonly handoff: ParsedHandoff }
-  | { readonly ok: false; readonly reason: string };
+/** Fields only the Runtime may write; Branch-supplied copies are schema violations (M7). */
+export const RUNTIME_ONLY_FIELDS = [
+  "verified",
+  "effective_impact",
+  "effectiveImpact",
+  "verification",
+  "stale",
+  "rule_disposition",
+  "contamination",
+  "contamination_suspected",
+] as const;
 
-export function parseHandoffPayload(payload: unknown): SchemaParse {
-  if (containsForbidden(payload)) {
-    return { ok: false, reason: "derived field is not writable by a branch" };
-  }
-  if (typeof payload !== "object" || payload === null || Array.isArray(payload)) {
-    return { ok: false, reason: "handoff must be an object" };
-  }
-  const record = payload as Record<string, unknown>;
-  if (record.changed_files !== undefined && !Array.isArray(record.changed_files)) {
-    return { ok: false, reason: "changed_files must be an array" };
-  }
-  const changedFiles = Array.isArray(record.changed_files) ? record.changed_files.map(String) : [];
-  if (changedFiles.length > 0) {
-    return { ok: false, reason: "a read-only branch cannot submit changed files" };
-  }
-  if (!Array.isArray(record.claims)) return { ok: false, reason: "claims must be an array" };
+/** Fields that do not exist in the Stage B / handoff schema (M15b). */
+export const FORBIDDEN_FIELDS = ["new_decisions", "newDecisions", "decisions", "constraints"] as const;
+
+export interface SchemaIssue {
+  code: string;
+  message: string;
+  claimId?: string;
+}
+
+export interface SchemaValidation {
+  ok: boolean;
+  issues: SchemaIssue[];
+  claims: HandoffClaim[];
+  summary: string;
+  basis?: string;
+  unverifiedAssumptions: string[];
+  openItems: string[];
+}
+
+const MAX_QUOTE = 200;
+const MAX_TEXT = 300;
+const MAX_CLAIM_ID = 64;
+
+/** Evidence ref format: snapshot://<snapId>/<path>#L<start>-L<end>. */
+export function parseEvidenceRef(ref: string): { snapshotId: string; path: string; startLine: number; endLine: number } | null {
+  const m = /^snapshot:\/\/([A-Za-z0-9_-]+)\/(.+)#L(\d+)(?:-L?(\d+))?$/.exec(ref);
+  if (!m) return null;
+  const start = Number(m[3]);
+  const end = m[4] ? Number(m[4]) : start;
+  if (!Number.isInteger(start) || !Number.isInteger(end) || start < 1 || end < start) return null;
+  return { snapshotId: m[1]!, path: m[2]!, startLine: start, endLine: end };
+}
+
+function isStringArray(v: unknown): v is string[] {
+  return Array.isArray(v) && v.every((x) => typeof x === "string");
+}
+
+/**
+ * Validate a Branch handoff (spec §5.2 / §13.11 M7, M12, M15b).
+ * Returns structured issues; the caller may allow one repair round-trip.
+ */
+export function validateHandoff(input: unknown): SchemaValidation {
+  const issues: SchemaIssue[] = [];
   const claims: HandoffClaim[] = [];
-  for (const entry of record.claims) {
-    const claim = parseClaim(entry);
-    if (!claim.ok) return claim;
-    claims.push(claim.claim);
+  if (typeof input !== "object" || input === null || Array.isArray(input)) {
+    return { ok: false, issues: [{ code: "not_object", message: "handoff must be an object" }], claims, summary: "", unverifiedAssumptions: [], openItems: [] };
   }
-  return {
-    ok: true,
-    handoff: {
-      summary: typeof record.summary === "string" ? record.summary : "",
-      claims,
-      changedFiles,
-    },
-  };
-}
+  const raw = input as Record<string, unknown>;
 
-function parseClaim(
-  entry: unknown,
-): { ok: true; claim: HandoffClaim } | { ok: false; reason: string } {
-  if (typeof entry !== "object" || entry === null)
-    return { ok: false, reason: "claim must be an object" };
-  const record = entry as Record<string, unknown>;
-  const claimType = record.claim_type;
-  if (typeof claimType !== "string" || !CLAIM_TYPES.has(claimType)) {
-    return { ok: false, reason: "claim_type is not observed, inferred, or hypothesis" };
+  for (const field of RUNTIME_ONLY_FIELDS) {
+    if (field in raw) issues.push({ code: "runtime_only_field", message: `branch may not set runtime field '${field}'` });
   }
-  const declared = record.declared_impact;
-  const confidence = record.confidence;
-  if (typeof declared !== "string" || !IMPACTS.has(declared as Impact)) {
-    return { ok: false, reason: "declared_impact is missing" };
+  for (const field of FORBIDDEN_FIELDS) {
+    if (field in raw) issues.push({ code: "forbidden_field", message: `field '${field}' does not exist in the handoff schema` });
   }
-  if (typeof confidence !== "string" || !IMPACTS.has(confidence as Impact)) {
-    return { ok: false, reason: "confidence is missing" };
-  }
-  if (
-    !Array.isArray(record.evidence_refs) ||
-    record.evidence_refs.some((item) => typeof item !== "string")
-  ) {
-    return { ok: false, reason: "evidence_refs must be strings" };
-  }
-  if (
-    record.depends_on !== null &&
-    record.depends_on !== undefined &&
-    !stringArray(record.depends_on)
-  ) {
-    return { ok: false, reason: "depends_on must be an array or null" };
-  }
-  if (typeof record.claim_id !== "string" || typeof record.statement !== "string") {
-    return { ok: false, reason: "claim_id and statement are required" };
-  }
-  const quote = record.quote;
-  return {
-    ok: true,
-    claim: {
-      claimId: record.claim_id,
-      claimType: claimType as HandoffClaim["claimType"],
-      statement: record.statement,
-      ...(typeof quote === "string" ? { quote } : {}),
-      evidenceRefs: record.evidence_refs as string[],
-      confidence: confidence as Impact,
-      declaredImpact: declared as Impact,
-      dependsOn: record.depends_on === undefined ? [] : (record.depends_on as string[] | null),
-    },
-  };
-}
 
-function stringArray(value: unknown): value is string[] {
-  return Array.isArray(value) && value.every((item) => typeof item === "string");
-}
-
-export function containsForbidden(value: unknown): boolean {
-  if (Array.isArray(value)) return value.some((item) => containsForbidden(item));
-  if (typeof value !== "object" || value === null) return false;
-  for (const [key, child] of Object.entries(value)) {
-    if ((FORBIDDEN_HANDOFF_KEYS as readonly string[]).includes(key)) return true;
-    if (containsForbidden(child)) return true;
+  if (typeof raw.branch_id !== "string" || raw.branch_id.length === 0) {
+    issues.push({ code: "missing_branch_id", message: "branch_id is required" });
   }
-  return false;
-}
+  const summary = typeof raw.summary === "string" ? raw.summary : "";
+  if (summary.length > 4000) issues.push({ code: "summary_too_long", message: "summary is too long" });
 
-const STAGE_ACTIONS = new Set(["ACCEPT_ASSERTION", "DEFER", "REJECT", "REQUEST_MORE_EVIDENCE"]);
-
-export interface StageBParse {
-  readonly ok: true;
-  readonly decisions: readonly { claimId: string; action: string; rationale: string }[];
-}
-
-export function parseStageBOutput(
-  raw: unknown,
-): StageBParse | { readonly ok: false; readonly reason: string } {
-  if (containsForbidden(raw)) {
-    return { ok: false, reason: "stage B cannot write decisions or derived fields" };
-  }
-  if (typeof raw !== "object" || raw === null)
-    return { ok: false, reason: "stage B output is not an object" };
-  const record = raw as Record<string, unknown>;
-  if (record.tool !== undefined && record.tool !== "reconcile") {
-    return { ok: false, reason: "stage B can only call reconcile" };
-  }
-  if (!Array.isArray(record.decisions))
-    return { ok: false, reason: "reconcile requires decisions" };
-  const decisions: { claimId: string; action: string; rationale: string }[] = [];
-  for (const entry of record.decisions) {
-    if (typeof entry !== "object" || entry === null)
-      return { ok: false, reason: "decision is not an object" };
-    const item = entry as Record<string, unknown>;
-    if (typeof item.claim_id !== "string" || typeof item.action !== "string") {
-      return { ok: false, reason: "decision fields are missing" };
+  const rawBasis = raw.basis ?? raw.rationale;
+  let basis: string | undefined;
+  if (rawBasis !== undefined) {
+    if (typeof rawBasis !== "string") {
+      issues.push({ code: "invalid_basis", message: "basis/rationale must be a string" });
+    } else if (rawBasis.length > 4000) {
+      issues.push({ code: "basis_too_long", message: "basis/rationale is too long" });
+    } else if (rawBasis.trim().length > 0) {
+      basis = rawBasis.trim();
     }
-    if (!STAGE_ACTIONS.has(item.action))
-      return { ok: false, reason: "action is outside the reconcile enum" };
-    const rationale = typeof item.rationale === "string" ? item.rationale.slice(0, 200) : "";
-    decisions.push({ claimId: item.claim_id, action: item.action, rationale });
   }
-  return { ok: true, decisions };
+
+  const unverifiedAssumptions: string[] = [];
+  if (raw.unverified_assumptions !== undefined) {
+    if (!isStringArray(raw.unverified_assumptions)) {
+      issues.push({ code: "invalid_unverified_assumptions", message: "unverified_assumptions must be an array of strings" });
+    } else {
+      for (const a of raw.unverified_assumptions) {
+        if (a.trim().length > 0) unverifiedAssumptions.push(a.trim());
+      }
+    }
+  }
+
+  const openItems: string[] = [];
+  if (raw.open_items !== undefined) {
+    if (!isStringArray(raw.open_items)) {
+      issues.push({ code: "invalid_open_items", message: "open_items must be an array of strings" });
+    } else {
+      for (const item of raw.open_items) {
+        if (item.trim().length > 0) openItems.push(item.trim());
+      }
+    }
+  }
+  if (Array.isArray(raw.unresolved_questions)) {
+    for (const q of raw.unresolved_questions) {
+      const s = String(q).trim();
+      if (s.length > 0 && !openItems.includes(s)) openItems.push(s);
+    }
+  }
+
+  if (!Array.isArray(raw.claims)) {
+    issues.push({ code: "missing_claims", message: "claims must be an array" });
+    return { ok: false, issues, claims, summary, ...(basis ? { basis } : {}), unverifiedAssumptions, openItems };
+  }
+  if (raw.claims.length > 64) issues.push({ code: "too_many_claims", message: "too many claims (max 64)" });
+
+  raw.claims.forEach((entry, idx) => {
+    const c = entry as Record<string, unknown>;
+    const claimId = typeof c.claim_id === "string" ? c.claim_id : `c_${idx + 1}`;
+    if (typeof c.claim_id !== "string" || c.claim_id.length === 0 || c.claim_id.length > MAX_CLAIM_ID) {
+      issues.push({ code: "invalid_claim_id", message: "claim_id is required", claimId });
+    }
+    for (const field of RUNTIME_ONLY_FIELDS) {
+      if (field in c) issues.push({ code: "runtime_only_field", message: `claim may not set runtime field '${field}'`, claimId });
+    }
+    for (const field of FORBIDDEN_FIELDS) {
+      if (field in c) issues.push({ code: "forbidden_field", message: `claim field '${field}' is not allowed`, claimId });
+    }
+    const type = c.claim_type;
+    if (type !== "observed" && type !== "inferred" && type !== "hypothesis") {
+      issues.push({ code: "invalid_claim_type", message: "claim_type must be observed|inferred|hypothesis (never 'verified')", claimId });
+    }
+    if (typeof c.statement !== "string" || c.statement.trim().length === 0) {
+      issues.push({ code: "missing_statement", message: "statement is required", claimId });
+    } else if (c.statement.length > MAX_TEXT) {
+      issues.push({ code: "statement_too_long", message: `statement exceeds ${MAX_TEXT} characters`, claimId });
+    }
+    const quote = typeof c.quote === "string" ? c.quote : undefined;
+    if (type === "observed") {
+      if (!quote || quote.trim().length === 0) issues.push({ code: "missing_quote", message: "observed claims require a quote", claimId });
+      else if (quote.length > MAX_QUOTE) issues.push({ code: "quote_too_long", message: `quote exceeds ${MAX_QUOTE} characters`, claimId });
+    }
+    if (c.depends_on === null || c.depends_on === undefined) {
+      // depends_on is mandatory; null is a hard rejection (M12).
+      if (c.depends_on === null) issues.push({ code: "null_depends_on", message: "depends_on must be an array (null is rejected)", claimId });
+      else issues.push({ code: "missing_depends_on", message: "depends_on is required (may be empty)", claimId });
+    } else if (!isStringArray(c.depends_on)) {
+      issues.push({ code: "invalid_depends_on", message: "depends_on must be an array of item ids", claimId });
+    }
+    if (!isStringArray(c.evidence_refs)) {
+      issues.push({ code: "invalid_evidence_refs", message: "evidence_refs must be an array of snapshot:// refs", claimId });
+    } else {
+      for (const ref of c.evidence_refs) {
+        if (parseEvidenceRef(ref) === null) {
+          issues.push({ code: "invalid_evidence_ref", message: `malformed evidence ref: ${ref}`, claimId });
+        }
+      }
+    }
+    const impact = c.declared_impact;
+    if (impact !== undefined && impact !== "low" && impact !== "medium" && impact !== "high") {
+      issues.push({ code: "invalid_impact", message: "declared_impact must be low|medium|high", claimId });
+    }
+
+    // Map wire claim -> canonical HandoffClaim.
+    const evidenceRefs: HandoffClaim["evidenceRefs"] = [];
+    if (isStringArray(c.evidence_refs)) {
+      for (const ref of c.evidence_refs) {
+        const parsed = parseEvidenceRef(ref);
+        if (parsed) evidenceRefs.push({ path: parsed.path, startLine: parsed.startLine, endLine: parsed.endLine, ...(quote ? { quote } : {}) });
+      }
+    }
+    claims.push({
+      claimId,
+      kind: type === "observed" ? "observation" : "assertion",
+      claimType: type === "observed" || type === "inferred" || type === "hypothesis" ? type : undefined,
+      statement: typeof c.statement === "string" ? c.statement : "",
+      evidenceRefs,
+      dependsOn: isStringArray(c.depends_on) ? c.depends_on : null,
+      declaredImpact: impact === "low" || impact === "medium" || impact === "high" ? impact : undefined,
+    });
+  });
+
+  return { ok: issues.length === 0, issues, claims, summary, ...(basis ? { basis } : {}), unverifiedAssumptions, openItems };
+}
+
+/** Convert validated raw to the legacy HandoffRaw shape used by stored rows. */
+export function toHandoffRaw(raw: RawHandoff, claims: HandoffClaim[]): HandoffRaw {
+  return {
+    branchId: raw.branch_id,
+    summary: raw.summary,
+    claims,
+    openQuestions: Array.isArray(raw.unresolved_questions) ? raw.unresolved_questions.map(String) : [],
+  };
 }

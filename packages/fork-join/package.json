@@ -1,26 +1,17 @@
 {
   "name": "@capsa/fork-join",
-  "version": "0.1.0-phase4",
+  "version": "2.0.1",
   "private": true,
   "type": "module",
-  "description": "Capsa read-only fork-join: delegation gate, capsule, slot ledger, and handoff reconciliation.",
-  "license": "UNLICENSED",
+  "description": "Optional Fork-Join extension: delegation gate, slots, capsule, ledger, stage A/B handoff reconciliation.",
+  "main": "./src/index.ts",
   "exports": {
-    ".": {
-      "types": "./dist/index.d.ts",
-      "import": "./dist/index.js"
-    }
+    ".": "./src/index.ts"
   },
-  "main": "./dist/index.js",
-  "types": "./dist/index.d.ts",
-  "files": [
-    "dist"
-  ],
-  "sideEffects": false,
   "dependencies": {
-    "@capsa/gateway": "workspace:*",
-    "@capsa/security-kernel": "workspace:*",
-    "@capsa/shared-types": "workspace:*",
-    "@capsa/state-store": "workspace:*"
+    "@capsa/shared-types": "*",
+    "@capsa/state-store": "*",
+    "@capsa/agent-core": "*",
+    "@capsa/security-kernel": "*"
   }
 }

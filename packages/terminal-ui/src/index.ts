@@ -1,74 +1,24 @@
-import { CAPSA_PRODUCT } from "@capsa/shared-types";
+/**
+ * Public API of `@capsa/terminal-ui` (spec §10).
+ *
+ * Presentational workbench components plus the thin pi-tui adapter. All
+ * `@earendil-works/pi-tui` imports live in `./engine/adapter.ts`.
+ */
 
-export const TERMINAL_UI = {
-  packageId: "@capsa/terminal-ui",
-  phase: "phase3",
-  product: CAPSA_PRODUCT.name,
-} as const;
-
-export type { ApprovalDecision, ApprovalModel, ApprovalStep, DiffRow } from "./approval.js";
-export { approvalStep, unifiedRows } from "./approval.js";
-export type {
-  GuardSignal,
-  SignalSource,
-  TaggedPaste,
-  TerminalEngine,
-  TerminalEngineStartOptions,
-  TerminalModes,
-  WorkspaceKey,
-} from "./engine/index.js";
-export {
-  captureVirtual,
-  guardTerminal,
-  l3PasteTag,
-  MemoryTerminal,
-  openProcessEngine,
-  PiTerminalEngine,
-  readPaste,
-  routeWorkspaceKey,
-  TERMINAL_ENGINE_PIN,
-  tagPaste,
-  UnboundTerminalEngine,
-} from "./engine/index.js";
-export type {
-  LedgerBadge,
-  OverlayModel,
-  SecurityBadge,
-  SidebarBranch,
-  SidebarLedgerLine,
-  SidebarModel,
-  ThinkingLabel,
-  TodoLine,
-  TranscriptEntry,
-  WorkspaceModel,
-} from "./layout.js";
-export {
-  headroomBand,
-  headroomBar,
-  ledgerBadgeLine,
-  renderApproval,
-  renderContextPanel,
-  renderOverlay,
-  renderWorkspace,
-  SIDEBAR_MIN_COLUMNS,
-  SIDEBAR_WIDTH,
-  sidebarVisible,
-  toggleSidebar,
-} from "./layout.js";
-export { containsAnsi, paint } from "./paint.js";
-export type {
-  ColorMode,
-  ColorValue,
-  DesignToken,
-  ResolvedTheme,
-  ResolveThemeInput,
-  ThemeEnv,
-  ThemeName,
-} from "./theme.js";
-export {
-  DESIGN_TOKENS,
-  MARK,
-  resolveTheme,
-  resolveThemeFromProcess,
-} from "./theme.js";
-export { fit, visibleWidth } from "./width.js";
+export * from "./theme.ts";
+export * from "./style.ts";
+export * from "./width.ts";
+export * from "./layout.ts";
+export * from "./header.ts";
+export * from "./headroom.ts";
+export * from "./status-bar.ts";
+export * from "./sidebar.ts";
+export * from "./message-stream.ts";
+export * from "./approval-card.ts";
+export * from "./keybindings.ts";
+export * from "./overlay.ts";
+export * from "./transcript.ts";
+export * from "./themes.ts";
+export * from "./markdown.ts";
+export * from "./help.ts";
+export * from "./engine/adapter.ts";

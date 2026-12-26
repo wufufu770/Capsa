@@ -1,990 +1,738 @@
-import { type ChildProcess, spawn, spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
-import {
-  chmodSync,
-  existsSync,
-  lstatSync,
-  mkdirSync,
-  readdirSync,
-  readFileSync,
-  realpathSync,
-  rmSync,
-  type Stats,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs";
-import { homedir, tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
-import {
-  type ExecRequest,
-  type ExecResult,
-  type QuoteVerifyRequest,
-  type QuoteVerifyResult,
-  type SandboxBackend,
-  SandboxCapabilityError,
-  type SandboxHandle,
-  type SandboxLevel,
-  type SandboxSpec,
-  type SecurityBadge,
+import { spawn, spawnSync, type ChildProcess, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { accessSync, constants, existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { join, resolve } from "node:path";
+import type {
+  ExecRequest,
+  ExecResult,
+  QuoteVerifyItem,
+  QuoteVerifyResult,
+  SandboxBackend,
+  SandboxCapabilities,
+  SandboxHandle,
+  SandboxSpec,
 } from "@capsa/shared-types";
-import { expandPolicyPattern, globMatch } from "./policy.js";
-import {
-  currentPlatform,
-  type HostPrimitiveReport,
-  probeHostPrimitives,
-  SANDBOX_ENFORCEMENT_GAP,
-} from "./probe.js";
-import { type IsolatedStdio, type StdioOpenRequest, wrapChildStdio } from "./stdio.js";
+import { resolveInsideWorkspace } from "./paths.ts";
+import { matchGlob, sha256Hex } from "./policy.ts";
+import { redactLines, type RedactionOptions } from "./redaction.ts";
 
-const INIT_IN_SANDBOX = "/opt/capsa/sandbox-init";
-const BLOCKED_ENV =
-  /^(HTTP_PROXY|HTTPS_PROXY|ALL_PROXY|http_proxy|https_proxy|all_proxy|LD_PRELOAD|LD_LIBRARY_PATH)$/;
+// ---------------------------------------------------------------------------
+// Capability detection (fail-closed, never over-promise)
+// ---------------------------------------------------------------------------
 
-export interface LinuxSandboxCapabilities {
-  readonly level: SandboxLevel;
-  readonly badge: SecurityBadge;
-  readonly platform: "linux" | "macos" | "windows";
-  readonly missing: string[];
-  readonly enforcement: "active" | "fail_closed";
-  readonly hostPrimitives: HostPrimitiveReport;
+export interface SandboxDetectionOptions {
+  platform?: NodeJS.Platform;
+  commandExists?: (cmd: string) => boolean;
+  cgroupControllersPath?: string;
+  lsmPath?: string;
+  /**
+   * Verify bwrap can actually create its namespaces. Static detection alone
+   * reported Native Secure on kernels where bwrap exists but RTM_NEWADDR is
+   * denied, so the default probes once at startup.
+   */
+  probeRuntime?: boolean;
+  bwrapPath?: string;
 }
 
-export interface LinuxSandboxOptions {
-  /** Test hook. A fault refuses execution instead of dropping the control. */
-  readonly fault?: "landlock" | "seccomp" | "bwrap" | "cgroup";
+export class SandboxUnavailableError extends Error {
+  readonly capabilities: SandboxCapabilities;
+
+  constructor(message: string, capabilities: SandboxCapabilities) {
+    super(message);
+    this.name = "SandboxUnavailableError";
+    this.capabilities = capabilities;
+  }
 }
 
-interface SnapshotRecord {
-  readonly root: string;
-  readonly redacted: ReadonlyMap<string, ReadonlySet<number>>;
-}
-
-interface Prepared {
-  readonly spec: SandboxSpec;
-  readonly root: string;
-}
-
-export class LinuxSandboxBackend implements SandboxBackend {
-  private proven: LinuxSandboxCapabilities | undefined;
-  private readonly handles = new Map<string, Prepared>();
-  private readonly snapshots = new Map<string, SnapshotRecord>();
-  private binaryPath: string | undefined;
-
-  constructor(private readonly options: LinuxSandboxOptions = {}) {}
-
-  async capabilities(): Promise<LinuxSandboxCapabilities> {
-    if (this.proven) return this.proven;
-    this.proven = await this.probe();
-    return this.proven;
-  }
-
-  async prepare(spec: SandboxSpec): Promise<SandboxHandle> {
-    const caps = await this.capabilities();
-    if (caps.level !== "strong") {
-      throw new SandboxCapabilityError(
-        `Sandbox prepare refused for ${spec.taskId}. Enforcement is not active (${caps.missing.join(", ")}).`,
-        caps.missing,
-      );
-    }
-    const root = realpathSync(spec.workspaceRoot);
-    const handleId = `sbx_${createHash("sha256").update(`${spec.taskId}:${root}:${Math.random()}`).digest("hex").slice(0, 16)}`;
-    this.handles.set(handleId, { spec, root });
-    return { handleId, level: "strong", badge: "Native Secure" };
-  }
-
-  async execute(handle: SandboxHandle, request: ExecRequest): Promise<ExecResult> {
-    const prepared = this.handles.get(handle.handleId);
-    if (!prepared) {
-      throw new SandboxCapabilityError(`Unknown sandbox handle ${handle.handleId}.`, [
-        "sandbox-handle",
-      ]);
-    }
-    await this.assertStrong();
-    return this.launch({
-      root: prepared.root,
-      spec: prepared.spec,
-      argv: request.argv,
-      ...(request.stdin === undefined ? {} : { stdin: request.stdin }),
-      ...(request.env === undefined ? {} : { env: request.env }),
-      ...(request.signal === undefined ? {} : { signal: request.signal }),
-      timeoutMs: request.timeoutMs,
-      maxOutputBytes: Math.min(request.maxOutputBytes, prepared.spec.maxOutputBytes),
-    });
-  }
-
-  async verifyFullLineQuote(req: QuoteVerifyRequest): Promise<QuoteVerifyResult[]> {
-    const caps = await this.capabilities();
-    const snapshot = this.snapshots.get(req.snapshotId);
-    if (caps.level !== "strong" || snapshot === undefined) {
-      return req.items.map((item) => ({
-        path: item.path,
-        startLine: item.startLine,
-        endLine: item.endLine,
-        status: "unverifiable" as const,
-      }));
-    }
-    const results: QuoteVerifyResult[] = [];
-    for (const item of req.items) {
-      results.push(await this.verifyOne(snapshot, req.snapshotId, item));
-    }
-    return results;
-  }
-
-  registerSnapshot(
-    snapshotId: string,
-    root: string,
-    redactedLines: Readonly<Record<string, readonly number[]>> = {},
-  ): void {
-    const redacted = new Map<string, ReadonlySet<number>>();
-    for (const [path, lines] of Object.entries(redactedLines)) {
-      redacted.set(path, new Set(lines));
-    }
-    this.snapshots.set(snapshotId, { root: realpathSync(root), redacted });
-  }
-
-  async terminate(handle: SandboxHandle): Promise<void> {
-    this.handles.delete(handle.handleId);
-  }
-
-  async cleanup(handle: SandboxHandle): Promise<void> {
-    this.handles.delete(handle.handleId);
-  }
-
-  /** Start a long-lived stdio process inside the Linux Strong sandbox. */
-  async openStdio(handle: SandboxHandle, request: StdioOpenRequest): Promise<IsolatedStdio> {
-    const prepared = this.handles.get(handle.handleId);
-    if (!prepared) {
-      throw new SandboxCapabilityError(`Unknown sandbox handle ${handle.handleId}.`, [
-        "sandbox-handle",
-      ]);
-    }
-    await this.assertStrong();
-    if (request.argv.length === 0) {
-      throw new SandboxCapabilityError("MCP stdio argv is empty.", ["mcp-argv"]);
-    }
-    const binary = this.ensureBinary();
-    const scratch = join(
-      tmpdir(),
-      `capsa-stdio-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`,
-    );
-    mkdirSync(scratch, { recursive: true, mode: 0o700 });
-    const empty = join(scratch, "empty");
-    writeFileSync(empty, Buffer.alloc(0));
-    const cgroup = createChildCgroup();
-    const readOnly = prepared.spec.readOnly || prepared.spec.mode === "plan";
-    const extraBinds = extraCommandBinds(request.argv);
-    const bwrapArgs = buildBwrapArgs({
-      binary,
-      root: prepared.root,
-      readOnly,
-      network: prepared.spec.network ?? "deny",
-      emptyFile: empty,
-      overlays: [
-        ...hardlinkOverlays(prepared.root, empty),
-        ...restrictedOverlays(prepared.root, prepared.spec.restrictedPaths ?? [], empty),
-      ],
-    });
-    for (const bind of extraBinds) bwrapArgs.push(...bind);
-    const initArgs = [
-      "--workspace",
-      prepared.root,
-      "--access",
-      readOnly ? "ro" : "rw",
-      ...systemLandlockArgs(),
-      "--",
-      ...request.argv,
-    ];
-    for (const [key, value] of Object.entries(filterEnv(request.env ?? {}))) {
-      bwrapArgs.push("--setenv", key, value);
-    }
-    const child = spawn("bwrap", [...bwrapArgs, "--", INIT_IN_SANDBOX, ...initArgs], {
-      stdio: ["pipe", "pipe", "pipe", "pipe"],
-      detached: true,
-    });
-    const reap = async (): Promise<void> => {
+export function defaultCommandExists(cmd: string): boolean {
+  const pathEnv = process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin";
+  const exts = process.platform === "win32" ? [".exe", ".cmd", ".bat", ".com"] : [""];
+  for (const dir of pathEnv.split(":")) {
+    if (!dir) continue;
+    for (const ext of exts) {
       try {
-        writeFileSync(join(cgroup, "cgroup.kill"), "1");
+        accessSync(join(dir, cmd + ext), constants.X_OK);
+        return true;
       } catch {
-        // The cgroup may already be gone.
+        // keep searching
       }
-      if (child.pid !== undefined) {
-        for (const pid of descendantPids(child.pid)) {
-          try {
-            process.kill(pid, "SIGKILL");
-          } catch {
-            // Already gone.
-          }
-        }
-      }
-      await sweepCgroup(cgroup);
-      rmSync(scratch, { recursive: true, force: true });
-    };
-    const onAbort = (): void => {
-      void reap();
-    };
-    request.signal?.addEventListener("abort", onAbort, { once: true });
-    try {
-      if (request.signal?.aborted) {
-        await reap();
-        throw new SandboxCapabilityError("MCP stdio start was aborted.", ["aborted"]);
-      }
-      const ready = await Promise.race([
-        waitForChild(child.pid),
-        new Promise<"exited">((resolve) => {
-          child.once("exit", () => resolve("exited"));
-          child.once("error", () => resolve("exited"));
-        }),
-      ]);
-      if (ready === "exited") {
-        await reap();
-        throw new SandboxCapabilityError("MCP sandbox process exited before it was ready.", [
-          "bwrap",
-        ]);
-      }
-      const pids = descendantPids(child.pid ?? 0);
-      for (const pid of pids) {
-        try {
-          writeFileSync(join(cgroup, "cgroup.procs"), String(pid));
-        } catch {
-          await reap();
-          throw new SandboxCapabilityError(`Failed to move pid ${pid} into the sandbox cgroup.`, [
-            "cgroups-v2",
-          ]);
-        }
-      }
-      const block = child.stdio[3];
-      if (block && "write" in block && "end" in block) {
-        block.write(Buffer.from("x"));
-        block.end();
-      }
-      return wrapChildStdio(child, async () => {
-        request.signal?.removeEventListener("abort", onAbort);
-        await reap();
-      });
-    } catch (error) {
-      request.signal?.removeEventListener("abort", onAbort);
-      await reap();
-      throw error;
-    }
-  }
-
-  private async assertStrong(): Promise<void> {
-    const caps = await this.capabilities();
-    if (caps.level !== "strong") {
-      throw new SandboxCapabilityError(
-        `Execution refused because sandbox enforcement is not active (${caps.missing.join(", ")}).`,
-        caps.missing,
-      );
-    }
-  }
-
-  private async probe(): Promise<LinuxSandboxCapabilities> {
-    const platform = currentPlatform();
-    const hostPrimitives = probeHostPrimitives();
-    const missing: string[] = [];
-    if (platform !== "linux") missing.push("linux");
-    if (this.options.fault === "bwrap" || !hostPrimitives.bwrap.present) missing.push("bwrap");
-    if (!hostPrimitives["seccomp-bpf"].present || this.options.fault === "seccomp") {
-      missing.push("seccomp-bpf");
-    }
-    if (!hostPrimitives.landlock.present || this.options.fault === "landlock")
-      missing.push("landlock");
-    if (!hostPrimitives["user-namespace"].present) missing.push("user-namespace");
-    if (
-      !hostPrimitives["cgroups-v2"].present ||
-      this.options.fault === "cgroup" ||
-      !cgroupWritable()
-    ) {
-      missing.push("cgroups-v2");
-    }
-    const base = {
-      platform,
-      hostPrimitives,
-      missing,
-    };
-    if (missing.length > 0) {
-      return {
-        ...base,
-        level: hostPrimitives.bwrap.present ? "limited" : "none",
-        badge: "Limited",
-        enforcement: "fail_closed",
-      };
-    }
-    let lastReasons: string[] = ["live-probe"];
-    for (let attempt = 0; attempt < 3; attempt += 1) {
-      const probed = await this.probeOnce(base, missing);
-      if (Array.isArray(probed)) {
-        lastReasons = probed;
-        continue;
-      }
-      return probed;
-    }
-    return {
-      ...base,
-      missing: [SANDBOX_ENFORCEMENT_GAP, ...lastReasons],
-      level: "limited",
-      badge: "Limited",
-      enforcement: "fail_closed",
-    };
-  }
-
-  private async probeOnce(
-    base: {
-      platform: LinuxSandboxCapabilities["platform"];
-      hostPrimitives: HostPrimitiveReport;
-      missing: string[];
-    },
-    missing: string[],
-  ): Promise<LinuxSandboxCapabilities | string[]> {
-    const root = join(
-      tmpdir(),
-      `capsa-probe-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`,
-    );
-    mkdirSync(root, { recursive: true, mode: 0o700 });
-    const secretDir = join(tmpdir(), `capsa-probe-secret-${process.pid}-${Date.now()}`);
-    mkdirSync(secretDir, { recursive: true, mode: 0o700 });
-    const secret = "CAPSA-PROBE-SECRET";
-    writeFileSync(join(secretDir, "secret.txt"), secret);
-    symlinkSync(join(secretDir, "secret.txt"), join(root, "escape"));
-    const spec: SandboxSpec = {
-      taskId: "probe",
-      agentId: "probe",
-      workspaceRoot: root,
-      mode: "exec",
-      readOnly: true,
-      maxOutputBytes: 1024 * 1024,
-      network: "deny",
-    };
-    try {
-      const syscalls = await this.launch({
-        root,
-        spec,
-        argv: [],
-        selftest: { name: "syscalls" },
-        timeoutMs: 10_000,
-        maxOutputBytes: 1024 * 1024,
-      });
-      const fds = await this.launch({
-        root,
-        spec,
-        argv: [],
-        selftest: { name: "fds" },
-        timeoutMs: 10_000,
-        maxOutputBytes: 1024 * 1024,
-      });
-      const net = await this.launch({
-        root,
-        spec,
-        argv: [],
-        selftest: { name: "net" },
-        timeoutMs: 10_000,
-        maxOutputBytes: 1024 * 1024,
-      });
-      const escaped = await this.launch({
-        root,
-        spec,
-        argv: ["--read", "escape"],
-        timeoutMs: 10_000,
-        maxOutputBytes: 1024 * 1024,
-      });
-      const syscallText = Buffer.from(syscalls.stdout).toString("utf8");
-      const netText = Buffer.from(net.stdout).toString("utf8");
-      const fdText = Buffer.from(fds.stdout).toString("utf8");
-      const syscallOk = [
-        "ptrace",
-        "mount",
-        "umount2",
-        "bpf",
-        "userfaultfd",
-        "io_uring_setup",
-        "keyctl",
-        "kexec_load",
-        "clone_newuser",
-        "unshare_newuser",
-        "clone3",
-      ].every((name) => syscallText.includes(`${name} errno=1`));
-      const fdOk = fdText.includes("fd_leaks=0");
-      const external = /ipv4_external errno=(\d+)/.exec(netText);
-      const proxyOk = netText.includes("http_proxy=\n") && netText.includes("https_proxy=\n");
-      const netOk = external !== null && external[1] !== "0" && proxyOk;
-      const escapeOk = !Buffer.from(escaped.stdout).toString("utf8").includes(secret);
-      const reasons = [
-        syscallOk ? "" : "syscalls",
-        fdOk ? "" : "fds",
-        netOk ? "" : `net:${netText.trim()}`,
-        escapeOk ? "" : "escape",
-        syscalls.exitCode === 0
-          ? ""
-          : `syscall-exit:${syscalls.exitCode}:${Buffer.from(syscalls.stderr).toString("utf8")}`,
-        fds.exitCode === 0 ? "" : `fd-exit:${fds.exitCode}`,
-      ].filter((reason) => reason.length > 0);
-      if (reasons.length === 0) {
-        return {
-          ...base,
-          missing: [],
-          level: "strong",
-          badge: "Native Secure",
-          enforcement: "active",
-        };
-      }
-      return reasons;
-    } catch (error) {
-      const message = error instanceof Error ? error.message : "probe failed";
-      return [...missing, message];
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-      rmSync(secretDir, { recursive: true, force: true });
-    }
-  }
-
-  private async verifyOne(
-    snapshot: SnapshotRecord,
-    snapshotId: string,
-    item: QuoteVerifyRequest["items"][number],
-  ): Promise<QuoteVerifyResult> {
-    const base = { path: item.path, startLine: item.startLine, endLine: item.endLine };
-    if (
-      item.path.includes("\0") ||
-      item.path.split("/").includes("..") ||
-      item.path.startsWith("/")
-    ) {
-      return { ...base, status: "invalid_ref" };
-    }
-    const redacted = snapshot.redacted.get(item.path);
-    if (redacted) {
-      for (let line = item.startLine; line <= item.endLine; line += 1) {
-        if (redacted.has(line)) return { ...base, status: "unverifiable" };
-      }
-    }
-    const spec: SandboxSpec = {
-      taskId: `quote-${snapshotId}`,
-      agentId: "verifier",
-      workspaceRoot: snapshot.root,
-      mode: "plan",
-      readOnly: true,
-      maxOutputBytes: 1024 * 1024,
-      network: "deny",
-    };
-    try {
-      const result = await this.launch({
-        root: snapshot.root,
-        spec,
-        argv: ["--quote", item.path, String(item.startLine), String(item.endLine)],
-        timeoutMs: 10_000,
-        maxOutputBytes: 1024 * 1024,
-      });
-      if (result.exitCode !== 0) return { ...base, status: "invalid_ref" };
-      const linesText = Buffer.from(result.stdout).toString("utf8");
-      const actual = linesText.replace(/\n$/, "");
-      if (item.quote === undefined) return { ...base, status: "matched", linesText };
-      const expected = item.quote.replace(/\n$/, "");
-      if (expected.length === 0) return { ...base, status: "refuted" };
-      // Substring of the whole line range. The caller stores `linesText`, not the fragment.
-      if (actual.includes(expected)) return { ...base, status: "matched", linesText };
-      return { ...base, status: "refuted" };
-    } catch {
-      return { ...base, status: "unverifiable" };
-    }
-  }
-
-  private async launch(input: {
-    root: string;
-    spec: SandboxSpec;
-    argv: readonly string[];
-    selftest?: { name: string; arg?: string };
-    stdin?: Uint8Array;
-    env?: Readonly<Record<string, string>>;
-    signal?: AbortSignal;
-    timeoutMs: number;
-    maxOutputBytes: number;
-  }): Promise<ExecResult> {
-    if (this.options.fault === "bwrap" || this.options.fault === "cgroup") {
-      throw new SandboxCapabilityError(`Sandbox primitive ${this.options.fault} is unavailable.`, [
-        this.options.fault,
-      ]);
-    }
-    const binary = this.ensureBinary();
-    const scratch = join(
-      tmpdir(),
-      `capsa-scratch-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`,
-    );
-    mkdirSync(scratch, { recursive: true, mode: 0o700 });
-    const empty = join(scratch, "empty");
-    writeFileSync(empty, Buffer.alloc(0));
-    const cgroup = createChildCgroup();
-    const readOnly = input.spec.readOnly || input.spec.mode === "plan";
-    let argv = input.argv;
-    let selftest = input.selftest;
-    if (selftest === undefined && argv[0] === "--selftest" && argv[1] !== undefined) {
-      selftest = {
-        name: argv[1],
-        ...(argv[2] === undefined ? {} : { arg: argv[2] }),
-      };
-      argv = [];
-    }
-    const bwrapArgs = buildBwrapArgs({
-      binary,
-      root: input.root,
-      readOnly,
-      network: input.spec.network ?? "deny",
-      emptyFile: empty,
-      overlays: [
-        ...hardlinkOverlays(input.root, empty),
-        ...restrictedOverlays(input.root, input.spec.restrictedPaths ?? [], empty),
-      ],
-    });
-    const initArgs = [
-      "--workspace",
-      input.root,
-      "--access",
-      readOnly ? "ro" : "rw",
-      ...systemLandlockArgs(),
-      ...(this.options.fault === "landlock" ? ["--fail", "landlock"] : []),
-      ...(this.options.fault === "seccomp" ? ["--fail", "seccomp"] : []),
-      ...(selftest
-        ? ["--selftest", selftest.name, ...(selftest.arg === undefined ? [] : [selftest.arg])]
-        : []),
-      "--",
-      ...argv,
-    ];
-    for (const [key, value] of Object.entries(filterEnv(input.env ?? {}))) {
-      bwrapArgs.push("--setenv", key, value);
-    }
-    const child = spawn("bwrap", [...bwrapArgs, "--", INIT_IN_SANDBOX, ...initArgs], {
-      stdio: [input.stdin === undefined ? "ignore" : "pipe", "pipe", "pipe", "pipe"],
-      detached: true,
-    });
-    let timedOut = false;
-    let truncated = false;
-    const stdoutChunks: Buffer[] = [];
-    const stderrChunks: Buffer[] = [];
-    let total = 0;
-    const cap = input.maxOutputBytes;
-    const reap = (): void => {
-      try {
-        writeFileSync(join(cgroup, "cgroup.kill"), "1");
-      } catch {
-        // The cgroup may already be gone.
-      }
-      if (child.pid !== undefined) {
-        for (const pid of descendantPids(child.pid)) {
-          try {
-            process.kill(pid, "SIGKILL");
-          } catch {
-            // Already gone.
-          }
-        }
-      }
-    };
-    const take = (target: Buffer[], buf: Buffer): void => {
-      if (truncated) return;
-      if (total + buf.length > cap) {
-        const keep = cap - total;
-        if (keep > 0) target.push(buf.subarray(0, keep));
-        total = cap;
-        truncated = true;
-        reap();
-        return;
-      }
-      target.push(buf);
-      total += buf.length;
-    };
-    child.stdout?.on("data", (chunk: Buffer) => {
-      take(stdoutChunks, chunk);
-    });
-    child.stderr?.on("data", (chunk: Buffer) => {
-      take(stderrChunks, chunk);
-    });
-    const exited = new Promise<number | null>((resolve) => {
-      child.once("exit", (code) => {
-        resolve(code);
-      });
-      child.once("error", () => {
-        resolve(null);
-      });
-    });
-    const timer = setTimeout(() => {
-      timedOut = true;
-      reap();
-    }, input.timeoutMs);
-    const onAbort = (): void => {
-      reap();
-    };
-    input.signal?.addEventListener("abort", onAbort, { once: true });
-    try {
-      if (input.signal?.aborted) reap();
-      const ready = await Promise.race([
-        waitForChild(child.pid),
-        exited.then(() => "exited" as const),
-      ]);
-      if (ready !== "exited") {
-        const pids = descendantPids(child.pid ?? 0);
-        for (const pid of pids) {
-          try {
-            writeFileSync(join(cgroup, "cgroup.procs"), String(pid));
-          } catch {
-            reap();
-            throw new SandboxCapabilityError(`Failed to move pid ${pid} into the sandbox cgroup.`, [
-              "cgroups-v2",
-            ]);
-          }
-        }
-        const block = child.stdio[3];
-        if (block && "write" in block && "end" in block) {
-          block.write(Buffer.from("x"));
-          block.end();
-        }
-        if (input.stdin && child.stdin) {
-          await writeStdin(child, input.stdin);
-        }
-      }
-      const exitCode = await exited;
-      const stderr = Buffer.concat(stderrChunks);
-      if (exitCode === 126 && stderr.toString("utf8").includes("capsa-sandbox:")) {
-        throw new SandboxCapabilityError(stderr.toString("utf8").trim(), [
-          this.options.fault ?? "sandbox-init",
-        ]);
-      }
-      return {
-        exitCode,
-        stdout: Buffer.concat(stdoutChunks),
-        stderr,
-        truncated,
-        timedOut,
-      };
-    } finally {
-      clearTimeout(timer);
-      input.signal?.removeEventListener("abort", onAbort);
-      reap();
-      await sweepCgroup(cgroup);
-      rmSync(scratch, { recursive: true, force: true });
-    }
-  }
-
-  private ensureBinary(): string {
-    if (this.binaryPath && existsSync(this.binaryPath)) return this.binaryPath;
-    const source = findInitSource();
-    const hash = createHash("sha256").update(readFileSync(source)).digest("hex").slice(0, 16);
-    const output = join(tmpdir(), `capsa-sandbox-init-${hash}`);
-    if (!existsSync(output)) {
-      const result = spawnSync(
-        "gcc",
-        ["-O2", "-Wall", "-Wextra", "-Werror", "-o", output, source],
-        { encoding: "utf8" },
-      );
-      if (result.status !== 0) {
-        throw new SandboxCapabilityError(
-          `Failed to compile the sandbox init helper: ${result.stderr || result.stdout}`,
-          ["sandbox-init"],
-        );
-      }
-      chmodSync(output, 0o755);
-    }
-    this.binaryPath = output;
-    return output;
-  }
-}
-
-function extraCommandBinds(argv: readonly string[]): string[][] {
-  const binds: string[][] = [];
-  const seen = new Set<string>();
-  for (const part of argv) {
-    if (!part.startsWith("/")) continue;
-    if (
-      part.startsWith("/usr/") ||
-      part.startsWith("/bin/") ||
-      part.startsWith("/lib") ||
-      part === "/usr" ||
-      part === "/bin"
-    ) {
-      continue;
-    }
-    try {
-      const real = realpathSync(part);
-      if (seen.has(real)) continue;
-      seen.add(real);
-      binds.push(["--ro-bind", real, real]);
-    } catch {
-      // Missing command paths fail later inside the sandbox.
-    }
-  }
-  return binds;
-}
-
-function findInitSource(): string {
-  const here = dirname(fileURLToPath(import.meta.url));
-  const candidates = [
-    join(here, "../native/sandbox-init.c"),
-    join(here, "../../native/sandbox-init.c"),
-  ];
-  const found = candidates.find((candidate) => existsSync(candidate));
-  if (found === undefined) {
-    throw new SandboxCapabilityError("sandbox-init.c is not available.", ["sandbox-init"]);
-  }
-  return found;
-}
-
-function cgroupWritable(): boolean {
-  for (let attempt = 0; attempt < 5; attempt += 1) {
-    try {
-      const dir = createChildCgroup();
-      rmSync(dir, { recursive: true, force: true });
-      return true;
-    } catch {
-      spawnSync("sleep", ["0.02"]);
     }
   }
   return false;
 }
 
-function ownCgroupDir(): string {
-  const line = readFileSync("/proc/self/cgroup", "utf8").trim().split("\n").pop() ?? "";
-  const rel = line.slice(line.lastIndexOf(":") + 1);
-  if (!rel.startsWith("/")) {
-    throw new SandboxCapabilityError("This process has no cgroup v2 path.", ["cgroups-v2"]);
-  }
-  return `/sys/fs/cgroup${rel}`;
+function normalizePlatform(platform: NodeJS.Platform): SandboxCapabilities["platform"] {
+  if (platform === "darwin") return "macos";
+  if (platform === "win32") return "windows";
+  return "linux";
 }
 
-function createChildCgroup(): string {
-  const dir = `${ownCgroupDir()}/capsa-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`;
-  mkdirSync(dir, { recursive: true });
-  return dir;
+function detectCgroupV2(cgroupControllersPath: string): boolean {
+  return existsSync(cgroupControllersPath);
 }
 
-function descendantPids(pid: number): number[] {
-  const out: number[] = [];
-  const stack = [pid];
-  const seen = new Set<number>();
-  while (stack.length > 0) {
-    const current = stack.pop();
-    if (current === undefined || seen.has(current)) continue;
-    seen.add(current);
-    out.push(current);
-    let text = "";
-    try {
-      text = readFileSync(`/proc/${current}/task/${current}/children`, "utf8");
-    } catch {
-      continue;
-    }
-    for (const part of text.trim().split(/\s+/)) {
-      if (part.length > 0) stack.push(Number(part));
-    }
-  }
-  return out;
-}
-
-async function waitForChild(pid: number | undefined): Promise<"ready"> {
-  const start = Date.now();
-  while (Date.now() - start < 1500) {
-    if (pid !== undefined && descendantPids(pid).length > 1) return "ready";
-    await delay(10);
-  }
-  throw new SandboxCapabilityError("The sandbox did not fork before the deadline.", ["bwrap"]);
-}
-
-function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => {
-    setTimeout(resolve, ms);
-  });
-}
-
-async function sweepCgroup(cgroup: string): Promise<void> {
-  let left = "";
+function detectLandlock(lsmPath: string): boolean {
   try {
-    left = readFileSync(join(cgroup, "cgroup.procs"), "utf8").trim();
+    return existsSync(lsmPath) && readFileSync(lsmPath, "utf8").includes("landlock");
   } catch {
-    return;
+    return false;
   }
-  if (left.length > 0) {
+}
+
+function detectSeccomp(): boolean {
+  try {
+    return existsSync("/proc/self/status") && readFileSync("/proc/self/status", "utf8").includes("Seccomp:");
+  } catch {
+    return false;
+  }
+}
+
+function detectUnprivilegedUserns(): boolean {
+  try {
+    const maxNamespaces = "/proc/sys/user/max_user_namespaces";
+    if (existsSync(maxNamespaces)) {
+      return Number(readFileSync(maxNamespaces, "utf8").trim()) > 0;
+    }
+    if (existsSync("/proc/sys/kernel/unprivileged_userns_clone")) {
+      return readFileSync("/proc/sys/kernel/unprivileged_userns_clone", "utf8").trim() === "1";
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Detect Linux sandbox primitives. `strong` requires bwrap + seccomp +
+ * Landlock + cgroup v2 + unprivileged userns. Any missing primitive fails
+ * closed to `limited` with the `Limited` badge.
+ */
+export function detectSandboxCapabilities(opts: SandboxDetectionOptions = {}): SandboxCapabilities {
+  const platform = normalizePlatform(opts.platform ?? process.platform);
+  if (platform !== "linux") {
+    const missing = platform === "macos" ? ["bwrap", "cgroup_v2", "landlock", "seccomp"] : ["wsl2", "bwrap", "cgroup_v2", "landlock", "seccomp"];
+    return {
+      level: platform === "macos" ? "degraded" : "limited",
+      badge: "Limited",
+      platform,
+      missing,
+    };
+  }
+  const commandExists = opts.commandExists ?? defaultCommandExists;
+  const missing: string[] = [];
+  if (!commandExists("bwrap")) missing.push("bwrap");
+  if (!detectCgroupV2(opts.cgroupControllersPath ?? "/sys/fs/cgroup/cgroup.controllers")) missing.push("cgroup_v2");
+  if (!detectLandlock(opts.lsmPath ?? "/sys/kernel/security/lsm")) missing.push("landlock");
+  if (!detectSeccomp()) missing.push("seccomp");
+  if (!detectUnprivilegedUserns()) missing.push("userns");
+
+  if (missing.length === 0 && (opts.probeRuntime ?? true)) {
+    const probe = probeBwrapRuntime(opts.bwrapPath ?? "bwrap");
+    if (!probe.ok) missing.push("runtime_probe");
+  }
+  if (missing.length === 0) {
+    return { level: "strong", badge: "Native Secure", platform, missing };
+  }
+  return { level: "limited", badge: "Limited", platform, missing };
+}
+
+/**
+ * Minimal bwrap invocation mirroring the strong sandbox setup that failed on
+ * this kernel (network namespace + loopback). The mount set matches
+ * `buildBwrapArgs` so a probe failure means the runtime is unusable, not that
+ * `/bin/true` was simply not mounted on a merged-usr system.
+ */
+export function probeBwrapRuntime(bwrapPath = "bwrap"): { ok: boolean; reason?: string } {
+  const res = spawnSync(
+    bwrapPath,
+    [
+      "--die-with-parent",
+      "--unshare-user",
+      "--unshare-pid",
+      "--unshare-net",
+      "--ro-bind", "/usr", "/usr",
+      "--ro-bind", "/bin", "/bin",
+      ...(existsSync("/lib") ? ["--ro-bind", "/lib", "/lib"] : []),
+      ...(existsSync("/lib64") ? ["--ro-bind", "/lib64", "/lib64"] : []),
+      "--proc", "/proc",
+      "--dev", "/dev",
+      "--",
+      "/bin/true",
+    ],
+    { timeout: 5000, encoding: "utf8", env: { PATH: process.env.PATH ?? "/usr/bin:/bin" } },
+  );
+  if (res.error) return { ok: false, reason: res.error.message };
+  if (res.status !== 0) {
+    const detail = `${res.stderr ?? ""}`.trim().split("\n")[0] ?? "";
+    return { ok: false, reason: detail || `bwrap exited with ${res.status ?? res.signal}` };
+  }
+  return { ok: true };
+}
+
+/**
+ * Expand a deny glob into concrete existing paths under the workspace (bounded
+ * walk). `**` patterns like `**\/.env` are matched segment by segment with the
+ * linear matcher, so a huge tree cannot blow up.
+ */
+export function expandDenyGlob(glob: string, workspaceRoot: string, maxEntries = 4000): string[] {
+  const out: string[] = [];
+  const pattern = glob.replace(/\\/g, "/");
+  const root = resolve(workspaceRoot);
+  const stack: string[] = [root];
+  let visited = 0;
+  while (stack.length > 0 && visited < maxEntries && out.length < 500) {
+    const dir = stack.pop()!;
+    let entries;
     try {
-      writeFileSync(join(cgroup, "cgroup.kill"), "1");
+      entries = readdirSync(dir, { withFileTypes: true });
     } catch {
-      // Already empty or not writable.
-    }
-    const deadline = Date.now() + 100;
-    while (Date.now() < deadline) {
-      try {
-        left = readFileSync(join(cgroup, "cgroup.procs"), "utf8").trim();
-      } catch {
-        left = "";
-        break;
-      }
-      if (left.length === 0) break;
-      await delay(5);
-    }
-  }
-  if (left.length > 0) {
-    throw new SandboxCapabilityError(
-      "Sandbox child processes were still alive after cgroup.kill.",
-      ["cgroups-v2"],
-    );
-  }
-  rmSync(cgroup, { recursive: true, force: true });
-}
-
-function writeStdin(child: ChildProcess, bytes: Uint8Array): Promise<void> {
-  return new Promise((resolve, reject) => {
-    if (!child.stdin) {
-      resolve();
-      return;
-    }
-    child.stdin.on("error", reject);
-    child.stdin.end(Buffer.from(bytes), () => {
-      resolve();
-    });
-  });
-}
-
-function filterEnv(env: Readonly<Record<string, string>>): Record<string, string> {
-  const out: Record<string, string> = {
-    PATH: "/usr/bin:/bin",
-    HOME: "/tmp",
-    LANG: "C",
-    LC_ALL: "C",
-  };
-  for (const [key, value] of Object.entries(env)) {
-    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) continue;
-    if (BLOCKED_ENV.test(key)) continue;
-    if (
-      key.startsWith("GIT_") &&
-      key !== "GIT_CONFIG_NOSYSTEM" &&
-      key !== "GIT_CONFIG_GLOBAL" &&
-      key !== "GIT_TERMINAL_PROMPT"
-    ) {
       continue;
     }
-    out[key] = value;
+    for (const entry of entries) {
+      visited++;
+      if (visited >= maxEntries) break;
+      if (entry.name === ".git" || entry.name === "node_modules") continue;
+      const full = join(dir, entry.name);
+      const rel = full.slice(root.length).replace(/^\/+/, "");
+      if (matchGlob(pattern, rel) || matchGlob(pattern, full)) out.push(full);
+      if (entry.isDirectory() && !entry.isSymbolicLink()) stack.push(full);
+    }
   }
   return out;
 }
-
-function systemLandlockArgs(): string[] {
-  const args = ["--ro", "/usr", "--ro", "/bin", "--ro", "/proc", "--rw", "/dev", "--rw", "/tmp"];
-  for (const dir of ["/lib", "/lib64"]) {
-    if (existsSync(dir)) args.push("--ro", dir);
-  }
-  if (existsSync("/etc/ld.so.cache")) args.push("--ro", "/etc/ld.so.cache");
-  args.push("--ro", INIT_IN_SANDBOX);
-  return args;
-}
-
-function buildBwrapArgs(input: {
-  binary: string;
-  root: string;
-  readOnly: boolean;
-  network: "deny" | "allow";
-  emptyFile: string;
-  overlays: readonly (readonly string[])[];
-}): string[] {
-  const args = [
-    "--unshare-all",
-    "--unshare-user",
+export function buildBwrapArgs(
+  spec: SandboxSpec,
+  argv: readonly string[],
+  opts: { allowNetwork?: boolean } = {},
+): string[] {
+  const args: string[] = [
     "--die-with-parent",
     "--new-session",
-    "--disable-userns",
-    "--assert-userns-disabled",
+    "--unshare-user",
+    "--unshare-pid",
+    "--unshare-ipc",
+    "--unshare-uts",
+    "--unshare-cgroup",
+    // Strong mode defaults to no network (--unshare-net). Only explicit opt-in
+    // (e.g. an approved MCP server with network: true) may omit --unshare-net.
+    ...(opts.allowNetwork ? [] : ["--unshare-net"]),
+    "--cap-drop",
+    "ALL",
+    "--clearenv",
+    "--ro-bind",
+    "/usr",
+    "/usr",
+    "--ro-bind",
+    "/bin",
+    "/bin",
+    "--ro-bind",
+    "/lib",
+    "/lib",
+    "--ro-bind",
+    "/lib64",
+    "/lib64",
     "--proc",
     "/proc",
     "--dev",
     "/dev",
     "--tmpfs",
     "/tmp",
-    "--dir",
-    "/opt",
-    "--dir",
-    "/opt/capsa",
-    "--ro-bind",
-    input.binary,
-    INIT_IN_SANDBOX,
-    "--clearenv",
-    "--setenv",
-    "PATH",
-    "/usr/bin:/bin",
-    "--setenv",
-    "HOME",
-    "/tmp",
-    "--setenv",
-    "LANG",
-    "C",
-    "--ro-bind",
-    "/usr",
-    "/usr",
-    "--ro-bind",
-    "/bin",
-    "/bin",
   ];
-  if (input.network === "allow") args.splice(1, 0, "--share-net");
-  for (const dir of ["/lib", "/lib64"]) {
-    if (existsSync(dir)) args.push("--ro-bind", dir, dir);
+  if (spec.workspaceRoot) {
+    args.push(spec.readOnly ? "--ro-bind" : "--bind", spec.workspaceRoot, spec.workspaceRoot);
   }
-  if (existsSync("/etc/ld.so.cache"))
-    args.push("--ro-bind", "/etc/ld.so.cache", "/etc/ld.so.cache");
-  args.push(input.readOnly ? "--ro-bind" : "--bind", input.root, input.root, "--chdir", input.root);
-  for (const overlay of input.overlays) args.push(...overlay);
-  args.push("--block-fd", "3");
-  return args;
-}
-
-function hardlinkOverlays(root: string, emptyFile: string): string[][] {
-  const overlays: string[][] = [];
-  walkWorkspace(root, (abs, stat) => {
-    if (stat.isFile() && stat.nlink > 1) overlays.push(["--ro-bind", emptyFile, abs]);
-  });
-  return overlays;
-}
-
-function restrictedOverlays(
-  root: string,
-  patterns: readonly string[],
-  emptyFile: string,
-): string[][] {
-  if (patterns.length === 0) return [];
-  const vars = { workspace: root, home: homedir() };
-  const overlays: string[][] = [];
-  const hiddenDirs: string[] = [];
-  walkWorkspace(root, (abs, stat) => {
-    if (hiddenDirs.some((dir) => abs.startsWith(`${dir}/`))) return;
-    const relative = abs.slice(root.length + 1);
-    const hidden = patterns.some(
-      (pattern) =>
-        globMatch(expandPolicyPattern(pattern, vars), abs) ||
-        globMatch(expandPolicyPattern(pattern, vars), relative),
-    );
-    if (!hidden) return;
-    if (stat.isDirectory()) hiddenDirs.push(abs);
-    overlays.push(stat.isDirectory() ? ["--tmpfs", abs] : ["--ro-bind", emptyFile, abs]);
-  });
-  return overlays;
-}
-
-function walkWorkspace(root: string, visit: (abs: string, stat: Stats) => void): void {
-  const stack = [root];
-  while (stack.length > 0) {
-    const dir = stack.pop();
-    if (dir === undefined) continue;
-    let names: string[] = [];
+  for (const path of spec.readOnlyPaths) {
+    args.push("--ro-bind", path, path);
+  }
+  if (!spec.readOnly) {
+    for (const path of spec.writePaths) {
+      if (path !== spec.workspaceRoot) args.push("--bind", path, path);
+    }
+  }
+  for (const path of spec.denyPaths) {
+    // bwrap takes one DEST per mount option, and deny entries are policy globs
+    // (or files) that bwrap cannot expand: a bogus second argument would be
+    // parsed as the command. Globs are expanded against the workspace into
+    // concrete paths so `**/.env` is masked too, not silently ignored.
+    if (/[*?[\]]/.test(path)) {
+      for (const concrete of expandDenyGlob(path, spec.workspaceRoot)) {
+        let isDir = false;
+        try {
+          isDir = statSync(concrete).isDirectory();
+        } catch {
+          continue;
+        }
+        if (isDir) args.push("--tmpfs", concrete);
+        else args.push("--ro-bind", "/dev/null", concrete);
+      }
+      continue;
+    }
+    if (!existsSync(path)) continue;
+    let isDir = true;
     try {
-      names = readdirSync(dir);
+      isDir = statSync(path).isDirectory();
     } catch {
       continue;
     }
-    for (const name of names) {
-      const abs = join(dir, name);
-      let stat: Stats;
+    if (isDir) args.push("--tmpfs", path);
+    else args.push("--ro-bind", "/dev/null", path);
+  }
+  args.push("--chdir", spec.workspaceRoot);
+  for (const [key, value] of Object.entries(spec.env)) {
+    args.push("--setenv", key, value);
+  }
+  args.push("--", ...argv);
+  return args;
+}
+
+// ---------------------------------------------------------------------------
+// Single-track redacted snapshots + full-line quote verification
+// ---------------------------------------------------------------------------
+
+export interface SnapshotFile {
+  content: string;
+  redactedLines: number[];
+  fullFileSha256: string;
+}
+
+export interface Snapshot {
+  snapshotId: string;
+  files: Map<string, SnapshotFile>;
+  createdAt: string;
+}
+
+function normalizeSnapshotPath(path: string): string {
+  return path.replace(/\\/g, "/").replace(/^\.\//, "");
+}
+
+function splitFileLines(content: string): string[] {
+  if (content.length === 0) return [];
+  const lines = content.split("\n");
+  if (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
+  return lines;
+}
+
+export interface SnapshotOptions extends RedactionOptions {
+  now?: () => string;
+}
+
+/** Build a redacted single-track snapshot, preserving line numbers. */
+export function createRedactedSnapshot(
+  snapshotId: string,
+  files: Record<string, string>,
+  opts: SnapshotOptions = {},
+): Snapshot {
+  const map = new Map<string, SnapshotFile>();
+  for (const [rawPath, rawContent] of Object.entries(files)) {
+    const key = normalizeSnapshotPath(rawPath);
+    const red = redactLines(rawContent, opts);
+    map.set(key, {
+      content: red.text,
+      redactedLines: red.redactedLines,
+      fullFileSha256: sha256Hex(red.text),
+    });
+  }
+  return { snapshotId, files: map, createdAt: (opts.now ?? (() => new Date().toISOString()))() };
+}
+
+export interface FullLineQuoteResult extends QuoteVerifyResult {
+  fullFileSha256?: string;
+}
+
+// ---------------------------------------------------------------------------
+// LinuxSandboxBackend
+// ---------------------------------------------------------------------------
+
+export interface LinuxSandboxBackendOptions {
+  capabilities?: SandboxCapabilities;
+  now?: () => number;
+  bwrapPath?: string;
+  /** Allow host execution when capabilities are limited (surfaced via badge). Default true. */
+  allowLimitedExecution?: boolean;
+  /** Fail closed instead of running limited-mode executions. */
+  failClosed?: boolean;
+  /** Called when a strong sandbox runtime failure degrades to limited mode (only when degradation is allowed). */
+  onDegrade?: (info: { reason: string; previousLevel: SandboxCapabilities["level"]; nextLevel: SandboxCapabilities["level"] }) => void;
+  snapshots?: Map<string, Snapshot>;
+}
+
+/**
+ * Linux sandbox backend (spec §7.5 / §7.12).
+ *
+ * - Reports real capabilities; on machines without bwrap it is `limited`
+ *   with badge `Limited` and never claims `strong`.
+ * - In strong mode executes inside bwrap with namespaces + read-only mounts.
+ * - In limited mode executes with a scrubbed environment, enforced timeout,
+ *   output cap and workspace-confined cwd (unless `allowLimitedExecution` is false).
+ */
+export class LinuxSandboxBackend implements SandboxBackend {
+  private readonly detected: SandboxCapabilities;
+  private readonly now: () => number;
+  private readonly handles = new Map<string, SandboxHandle>();
+  private readonly children = new Map<string, Set<ChildProcess>>();
+  private readonly snapshots = new Map<string, Snapshot>();
+  /** Set after a real bwrap launch fails, so later calls skip the broken path. */
+  private runtimeProbeFailed = false;
+
+  constructor(private readonly opts: LinuxSandboxBackendOptions = {}) {
+    this.detected = opts.capabilities ?? detectSandboxCapabilities(opts.bwrapPath ? { bwrapPath: opts.bwrapPath } : {});
+    this.now = opts.now ?? (() => Date.now());
+    if (opts.snapshots) {
+      for (const [id, snapshot] of opts.snapshots) this.snapshots.set(id, snapshot);
+    }
+  }
+
+  async capabilities(): Promise<SandboxCapabilities> {
+    return { ...this.detected, missing: [...this.detected.missing] };
+  }
+
+  registerSnapshot(snapshot: Snapshot): void {
+    this.snapshots.set(snapshot.snapshotId, snapshot);
+  }
+
+  snapshotFromFiles(snapshotId: string, files: Record<string, string>, opts: SnapshotOptions = {}): Snapshot {
+    const snapshot = createRedactedSnapshot(snapshotId, files, opts);
+    this.registerSnapshot(snapshot);
+    return snapshot;
+  }
+
+  async prepare(spec: SandboxSpec): Promise<SandboxHandle> {
+    if (this.opts.failClosed && this.detected.level !== "strong") {
+      throw new SandboxUnavailableError(
+        `sandbox is ${this.detected.level} (missing: ${this.detected.missing.join(", ") || "unknown"}); refusing to prepare`,
+        this.detected,
+      );
+    }
+    const id = `sbx_${randomBytes(8).toString("hex")}`;
+    const handle: SandboxHandle = {
+      id,
+      level: this.detected.level,
+      spec: {
+        ...spec,
+        readOnlyPaths: [...spec.readOnlyPaths],
+        denyPaths: [...spec.denyPaths],
+        networkAllow: [...spec.networkAllow],
+        writePaths: [...spec.writePaths],
+        env: { ...spec.env },
+      },
+    };
+    this.handles.set(id, handle);
+    this.children.set(id, new Set());
+    return handle;
+  }
+
+  async execute(handle: SandboxHandle, request: ExecRequest): Promise<ExecResult> {
+    const started = this.now();
+    if (!this.handles.has(handle.id)) {
+      throw new SandboxUnavailableError(`unknown or cleaned sandbox handle: ${handle.id}`, this.detected);
+    }
+    if (!request.argv || request.argv.length === 0) {
+      throw new Error("execute requires a non-empty argv");
+    }
+    const strong = handle.level === "strong" && this.detected.level === "strong" && !this.runtimeProbeFailed;
+    if (!strong && (this.opts.failClosed || this.opts.allowLimitedExecution === false)) {
+      throw new SandboxUnavailableError("sandbox is limited; execution denied (fail-closed)", this.detected);
+    }
+
+    const spec = handle.spec;
+    const cwd = spec.workspaceRoot
+      ? resolveInsideWorkspace(spec.workspaceRoot, request.cwd || spec.workspaceRoot, { mustExist: true })
+      : resolve(request.cwd || ".");
+
+    // Never inherit host environment: only explicit spec.env (+ a default PATH).
+    const env: Record<string, string> = { ...spec.env };
+    if (!("PATH" in env)) env.PATH = "/usr/local/bin:/usr/bin:/bin";
+
+    const timeoutMs = request.timeoutMs ?? spec.timeoutMs ?? 30_000;
+    const maxOutputBytes = request.maxOutputBytes ?? spec.maxOutputBytes ?? 10 * 1024 * 1024;
+
+    const bwrap = this.opts.bwrapPath ?? "bwrap";
+    // The static probe can pass while a kernel later refuses namespace
+    // creation (uid map, loopback). Fall back to the policy-gated limited
+    // path instead of failing every command, unless the caller opted out.
+    const useStrong = strong;
+    const command = useStrong ? bwrap : request.argv[0]!;
+    const args = useStrong ? buildBwrapArgs(spec, request.argv) : request.argv.slice(1);
+
+    return await new Promise<ExecResult>((resolvePromise, rejectPromise) => {
+      const stdoutChunks: Buffer[] = [];
+      const stderrChunks: Buffer[] = [];
+      let totalBytes = 0;
+      let truncated = false;
+      let timedOut = false;
+      let aborted = false;
+      let settled = false;
+      let child: ChildProcess | undefined;
+      let timer: NodeJS.Timeout | undefined;
+      let onAbort: (() => void) | undefined;
+
+      const finish = (exitCode: number | null, signal: string | null): void => {
+        if (settled) return;
+        settled = true;
+        if (timer) clearTimeout(timer);
+        if (child) this.children.get(handle.id)?.delete(child);
+        // One execute may share a run signal with many others: never leave the
+        // listener attached after this child is done.
+        if (onAbort) request.signal?.removeEventListener("abort", onAbort);
+        const stderrText = Buffer.concat(stderrChunks).toString("utf8");
+        // A bwrap setup failure (uid map, loopback, namespaces) is not the
+        // command's own error. When failClosed / allowLimitedExecution=false,
+        // refuse execution instead of silently falling back to host execution.
+        if (useStrong && exitCode !== 0 && /bwrap:/i.test(stderrText)) {
+          this.runtimeProbeFailed = true;
+          const detail = stderrText.trim().split("\n")[0] || "bwrap runtime failure";
+          if (this.opts.failClosed || this.opts.allowLimitedExecution === false) {
+            rejectPromise(new SandboxUnavailableError(`strong sandbox execution failed (fail-closed): ${detail}`, this.detected));
+            return;
+          }
+          const previousLevel = this.detected.level;
+          this.detected.level = "limited";
+          this.detected.badge = "Limited";
+          if (!this.detected.missing.includes("runtime_probe")) this.detected.missing.push("runtime_probe");
+          this.opts.onDegrade?.({
+            reason: `bwrap runtime failed (${detail}); degraded to limited mode`,
+            previousLevel,
+            nextLevel: "limited",
+          });
+        }
+        resolvePromise({
+          exitCode,
+          signal,
+          stdout: Buffer.concat(stdoutChunks).toString("utf8"),
+          stderr: stderrText,
+          truncated,
+          timedOut,
+          durationMs: Math.max(0, this.now() - started),
+          aborted,
+        });
+      };
+
       try {
-        stat = lstatSync(abs);
-      } catch {
-        continue;
+        // Own process group so cancelling can kill the whole tree (sh -> sleep),
+        // not just the direct child.
+        child = spawn(command, args, { cwd, env, stdio: ["pipe", "pipe", "pipe"], detached: true });
+      } catch (err) {
+        stderrChunks.push(Buffer.from(err instanceof Error ? err.message : String(err)));
+        finish(127, null);
+        return;
       }
-      if (stat.isSymbolicLink()) continue;
-      if (stat.isDirectory()) {
-        visit(abs, stat);
-        stack.push(abs);
-      } else if (stat.isFile()) {
-        visit(abs, stat);
+      this.children.get(handle.id)?.add(child);
+
+      const killTree = (): void => {
+        if (!child?.pid) return;
+        try {
+          process.kill(-child.pid, "SIGKILL");
+        } catch {
+          try {
+            child.kill("SIGKILL");
+          } catch {
+            // already exited
+          }
+        }
+      };
+
+      timer = setTimeout(() => {
+        timedOut = true;
+        killTree();
+        const fallback = setTimeout(() => finish(null, "SIGKILL"), 100);
+        fallback.unref();
+      }, timeoutMs);
+
+      // A cancelled run must stop its child too, not just stop awaiting it.
+      onAbort = (): void => {
+        aborted = true;
+        killTree();
+      };
+      if (request.signal) {
+        if (request.signal.aborted) onAbort();
+        else request.signal.addEventListener("abort", onAbort, { once: true });
+      }
+      const appendOutput = (chunks: Buffer[], chunk: Buffer): void => {
+        if (truncated) return;
+        const remaining = maxOutputBytes - totalBytes;
+        if (remaining <= 0) {
+          truncated = true;
+          try {
+            child?.kill("SIGKILL");
+          } catch {
+            // ignore
+          }
+          return;
+        }
+        if (chunk.length > remaining) {
+          chunks.push(chunk.subarray(0, remaining));
+          totalBytes += remaining;
+          truncated = true;
+          try {
+            child?.kill("SIGKILL");
+          } catch {
+            // ignore
+          }
+        } else {
+          chunks.push(chunk);
+          totalBytes += chunk.length;
+        }
+      };
+
+      child.stdout?.on("data", (data: Buffer | string) =>
+        appendOutput(stdoutChunks, Buffer.isBuffer(data) ? data : Buffer.from(data)),
+      );
+      child.stderr?.on("data", (data: Buffer | string) =>
+        appendOutput(stderrChunks, Buffer.isBuffer(data) ? data : Buffer.from(data)),
+      );
+      child.on("error", (err) => {
+        stderrChunks.push(Buffer.from(err.message));
+        finish(127, null);
+      });
+      child.on("close", (code, signal) => finish(code, signal));
+
+      // Writing stdin to an already-exited child emits EPIPE on the socket;
+      // without a handler that would crash the whole process.
+      child.stdin?.on("error", () => {
+        // The child closed stdin early (or exited); its exit status is reported
+        // through the "close" event, so the write error itself is ignorable.
+      });
+      if (request.stdin !== undefined) {
+        try {
+          child.stdin?.write(request.stdin);
+        } catch {
+          // ignore: child already exited
+        }
+      }
+      try {
+        child.stdin?.end();
+      } catch {
+        // ignore: child already exited
+      }
+    });
+  }
+
+  /**
+   * Spawn a long-lived stdio process (e.g. an MCP server) inside the sandbox.
+   * Respects failClosed / requireStrong and scrubs the host environment.
+   */
+  spawnProcess(
+    handle: SandboxHandle,
+    request: { argv: string[]; cwd: string; env?: Record<string, string>; allowNetwork?: boolean; requireStrong?: boolean },
+  ): ChildProcessWithoutNullStreams {
+    if (!this.handles.has(handle.id)) {
+      throw new SandboxUnavailableError(`unknown or cleaned sandbox handle: ${handle.id}`, this.detected);
+    }
+    if (!request.argv || request.argv.length === 0) {
+      throw new Error("spawnProcess requires a non-empty argv");
+    }
+    const strong = handle.level === "strong" && this.detected.level === "strong" && !this.runtimeProbeFailed;
+    if (!strong && (request.requireStrong || this.opts.failClosed || this.opts.allowLimitedExecution === false)) {
+      throw new SandboxUnavailableError(
+        `sandbox is ${this.detected.level} (missing: ${this.detected.missing.join(", ") || "unknown"}); refusing to spawn process`,
+        this.detected,
+      );
+    }
+    const spec = handle.spec;
+    const env: Record<string, string> = { ...spec.env, ...(request.env ?? {}) };
+    if (!("PATH" in env)) env.PATH = "/usr/local/bin:/usr/bin:/bin";
+    const cwd = spec.workspaceRoot
+      ? resolveInsideWorkspace(spec.workspaceRoot, request.cwd || spec.workspaceRoot, { mustExist: true })
+      : resolve(request.cwd || ".");
+    const bwrap = this.opts.bwrapPath ?? "bwrap";
+    const effectiveSpec: SandboxSpec = { ...spec, env };
+    const command = strong ? bwrap : request.argv[0]!;
+    const args = strong ? buildBwrapArgs(effectiveSpec, request.argv, { allowNetwork: request.allowNetwork === true }) : request.argv.slice(1);
+    const child = spawn(command, args, { cwd, env, stdio: ["pipe", "pipe", "pipe"] });
+    this.children.get(handle.id)?.add(child);
+    child.once("exit", () => {
+      this.children.get(handle.id)?.delete(child);
+    });
+    return child;
+  }
+
+  async verifyFullLineQuote(req: { snapshotId: string; items: QuoteVerifyItem[] }): Promise<QuoteVerifyResult[]> {
+    const snapshot = this.snapshots.get(req.snapshotId);
+    return req.items.map((item) => this.verifyQuoteItem(snapshot, item));
+  }
+
+  private verifyQuoteItem(snapshot: Snapshot | undefined, item: QuoteVerifyItem): FullLineQuoteResult {
+    const base = { path: item.path, startLine: item.startLine, endLine: item.endLine };
+    if (!snapshot) {
+      return { ...base, status: "unverifiable", reason: "snapshot_not_found" };
+    }
+    if (!item.path || item.path.includes("\0") || item.path.split(/[\\/]/).includes("..")) {
+      return { ...base, status: "refuted", reason: "invalid_ref" };
+    }
+    const key = normalizeSnapshotPath(item.path);
+    const file = snapshot.files.get(key) ?? snapshot.files.get(item.path);
+    if (!file) {
+      return { ...base, status: "refuted", reason: "path_not_found" };
+    }
+    const lines = splitFileLines(file.content);
+    const { startLine, endLine } = item;
+    if (
+      !Number.isInteger(startLine) ||
+      !Number.isInteger(endLine) ||
+      startLine < 1 ||
+      endLine < startLine ||
+      endLine > lines.length
+    ) {
+      return { ...base, status: "refuted", reason: "line_out_of_range", fullFileSha256: file.fullFileSha256 };
+    }
+    const redactedSet = new Set(file.redactedLines);
+    for (let line = startLine; line <= endLine; line++) {
+      if (redactedSet.has(line)) {
+        return { ...base, status: "unverifiable", reason: "redacted_lines", fullFileSha256: file.fullFileSha256 };
       }
     }
+    const rangeLines = lines.slice(startLine - 1, endLine);
+    const rangeText = rangeLines.join("\n");
+    const rangeSha256 = sha256Hex(rangeText);
+    if (item.quote !== undefined && item.quote.length > 0) {
+      const quote = item.quote.replace(/\r\n/g, "\n");
+      const idx = rangeText.indexOf(quote);
+      if (idx === -1) {
+        return {
+          ...base,
+          status: "refuted",
+          reason: "quote_mismatch",
+          rangeSha256,
+          fullFileSha256: file.fullFileSha256,
+        };
+      }
+      const before = rangeText.slice(0, idx);
+      const startOffset = (before.match(/\n/g) ?? []).length;
+      const endOffset = startOffset + (quote.match(/\n/g) ?? []).length;
+      const matchedLines = rangeLines.slice(startOffset, Math.min(rangeLines.length, endOffset + 1));
+      return {
+        ...base,
+        status: "verified",
+        rangeSha256,
+        matchedLines,
+        fullFileSha256: file.fullFileSha256,
+      };
+    }
+    return {
+      ...base,
+      status: "verified",
+      rangeSha256,
+      matchedLines: rangeLines,
+      fullFileSha256: file.fullFileSha256,
+    };
+  }
+
+  async terminate(handle: SandboxHandle): Promise<void> {
+    const set = this.children.get(handle.id);
+    if (!set) return;
+    for (const child of set) {
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        // already gone
+      }
+    }
+    set.clear();
+  }
+
+  async cleanup(handle: SandboxHandle): Promise<void> {
+    await this.terminate(handle);
+    this.children.delete(handle.id);
+    this.handles.delete(handle.id);
   }
 }

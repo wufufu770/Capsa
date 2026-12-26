@@ -1,61 +1,124 @@
 # Capsa
 
-Context-First Secure Agent Harness. The command is `capsa`.
+Capsa 是一个纯 TUI 的安全 Agent Harness，在终端中运行，面向需要可控执行边界的编码与安全评估任务。
 
-Phase 1 is the headless secure core. Phase 2 adds the interactive terminal workspace: plan mode, sessions, model and thinking controls, and `capsa connect`. Phase 3 adds trust-channel separation, the ledger, evidence pins, provenance, bounded compaction, `/context`, and hash-pinned `CAPSA.md` / `AGENTS.md` guidance. Phase 4 adds the read-only fork-join path and the wide sidebar (`Ctrl+B` at 120 columns or more). Phase 5 adds MCP hash pins, user-level skills and hooks, L3 image attachments, 外部 Harness Adapter G4 contracts, and honest macOS/Windows degradation.
+2.0.1 只提供 TUI 入口，没有 Web、桌面或 Headless 入口；`--headless` 与 `--line` 会被拒绝并以非零状态退出。
 
-The normative document is [`docs/Capsa-v1.1-工程规范.md`](docs/Capsa-v1.1-工程规范.md) (v1.1-spec, 2026-12-18).
+## 特性
 
-## Requirements
+- **本地隔离与沙箱**：工具执行受工作区边界和沙箱约束，平台能力不足时明确降级而不是静默放行。
+- **污点分级与策略门禁**：上下文按 L0–L3 信任等级区分，用户指令与外部内容（粘贴、文件、工具输出等）分开处理；策略只能收紧，敏感操作需要审批。
+- **主从 3-Agent 协作**：1 个 Main 与最多 2 个 Branch 并行工作，Branch 只读运行并返回带证据的交接结果。
+- **Steering 与确定性 Compaction**：运行中可插入引导指令；上下文压缩保留目标、约束、决策与证据引用，压缩结果经过完整性校验。
+- **TUI 图片输入**：支持在终端中附加图片，图片以内容寻址方式存储。
+- **Session Tree**：通过 `/tree` 查看、切换、归档和恢复会话分支。
+- **内置技能**：随程序附带 `loop-thinking` 与 `pentest-reminder`。
 
-- Node.js `>= 22.19`
-- pnpm `10.33.4` (see `packageManager`)
+## 安装
 
-## Scripts
+要求 Node.js `>= 22.19`。
+
+### 使用 Release 包
+
+从 [Releases](https://github.com/wufufu770/Capsa/releases) 下载 `capsa-2.0.1-tui.zip`：
 
 ```sh
-pnpm typecheck
-pnpm build
-pnpm test
-pnpm lint
+unzip capsa-2.0.1-tui.zip
+cd capsa-2.0.1
+node dist/capsa.js -w /path/to/workspace
 ```
 
-After `pnpm build`, the command-line entry is `node apps/cli/dist/bin.js --help`. With no subcommand it opens the interactive terminal workspace. `run`, `resume`, `undo`, and `status` stay headless. `connect` stores provider credentials.
+### 从源码构建
 
-## Layout
-
-```text
-apps/cli                  capsa command
-apps/terminal             interactive terminal workspace entry
-packages/shared-types     unions, errors, state machine, taint, contracts
-packages/state-store      SQLite migrations, CAS, flock
-packages/security-kernel  host probe and Linux Strong matrix scaffold
-packages/gateway          egress check and recovery classification
-packages/agent-core       loop boundary
-packages/interactive      instruction-file boundary
-packages/terminal-ui      tokens and rendering-engine adapter interface
-packages/fork-join        read-only fork-join (gate, capsule, slots, handoff)
-packages/harness-adapters 外部 Harness Adapter runtime and G4 contracts
-configs/                  example policy, models, mcp, and ui files
-docs/                     architecture, security, terminal, adapters, ADRs
-eval/                     physically separated S0 and hold-out trees
-tests/                    unit, migration, security, concurrency, terminal
+```sh
+git clone https://github.com/wufufu770/Capsa.git
+cd Capsa
+npm ci
+npm run build
+node dist/capsa.js -w /path/to/workspace
 ```
 
-## Names
+### 启动选项
 
-| Item               | Value                                   |
-| ------------------ | --------------------------------------- |
-| Config directory   | `~/.config/capsa/` (`0700`)             |
-| Project policy     | `.capsa/policy.yaml` (may only tighten) |
-| Instruction file   | `CAPSA.md`, compatible with `AGENTS.md` |
-| Git refs           | `refs/capsa/`                           |
-| Environment prefix | `CAPSA_*`                               |
-| Accent             | Dark `#4FB3A9`, Light `#1F7A72`         |
-| Mark               | `◤`                                     |
+| 选项 | 说明 |
+| --- | --- |
+| `-w`, `--workspace <dir>` | 指定工作区目录 |
+| `--plan` | 以计划模式启动，只读规划 |
+| `--alt` | 使用备用屏幕 |
+| `--skip` | 跳过审批（请谨慎使用） |
 
-Packages in this repository set `private: true` and are not published to npm.
+## 模型配置
 
-## Workspace
+模型在 `~/.config/capsa/models.yaml` 中配置。该目录权限为 `0700`，也存放 `policy.yaml`、`mcp.yaml` 等用户级配置。
 
-`capsa` with no subcommand opens the interactive terminal workspace. `capsa connect` writes provider credentials to the OS keychain when it is available, or to `~/.config/capsa/credentials.enc` (mode `0600`, AES-256-GCM). Secret values are not printed.
+本地 Ollama 示例：
+
+```yaml
+providers:
+  - id: local_ollama
+    api: ollama
+    base_url: http://127.0.0.1:11434/v1
+
+models:
+  - id: qwen2.5-1.5b
+    provider: local_ollama
+    egress_class: local
+    context_limit: 32768
+
+routing:
+  main: qwen2.5-1.5b
+  branch: qwen2.5-1.5b
+  compaction: qwen2.5-1.5b
+```
+
+云端或兼容 OpenAI 接口的服务可以在 provider 中设置 `api: openai`、`base_url`，并用 `api_key_env` 指定保存密钥的环境变量名。也可以在 TUI 中使用 `/connect` 配置服务商。
+
+## 常用命令
+
+| 命令 | 说明 |
+| --- | --- |
+| `/help` | 查看命令与快捷键 |
+| `/model` | 切换模型 |
+| `/tree` | 管理会话树 |
+| `/sessions`, `/resume` | 查看与恢复会话 |
+| `/fork`, `/clone` | 创建会话分支 |
+| `/compact` | 压缩当前上下文 |
+| `/context`, `/status`, `/cost` | 查看上下文、运行状态与用量 |
+| `/agents` | 查看 Agent 状态 |
+| `/plan` | 切换计划模式 |
+| `/skill` | 加载技能 |
+| `/connect` | 配置模型服务商 |
+| `/diff`, `/undo`, `/rewind` | 查看改动与回退 |
+| `/export` | 导出会话 |
+| `/exit`, `/quit` | 退出 |
+
+完整列表见 TUI 内的 `/help`。
+
+## 常用快捷键
+
+| 按键 | 说明 |
+| --- | --- |
+| `Shift+Tab` | 切换计划 / 执行模式 |
+| `Ctrl+K` | 命令面板 |
+| `Ctrl+B` | 侧栏 |
+| `Ctrl+O` | 折叠思考与工具输出 |
+| `Ctrl+T` | 切换思考深度 |
+| `Esc` | 引导（Steering）或关闭面板 |
+| `Ctrl+C` | 取消当前任务 |
+| `Ctrl+D` | 退出 |
+| `@` | 引用文件 |
+| `!` | 执行 Shell 命令 |
+
+审批卡片：`a` 允许，`s` 允许 30 分钟，`d` 拒绝，`r` 拒绝并说明原因，`v` 查看完整差异。
+
+## 开发
+
+```sh
+npm run typecheck
+npm run build
+npm test
+```
+
+## 许可证
+
+MIT

@@ -1,31 +1,37 @@
 {
   "name": "capsa",
-  "version": "0.1.0-phase1",
+  "version": "2.0.1",
   "private": true,
   "type": "module",
-  "description": "Capsa — Context-First Secure Agent Harness. Phase 1 secure native core.",
-  "license": "UNLICENSED",
-  "packageManager": "pnpm@10.33.4",
+  "description": "Capsa - secure, context-aware native coding agent",
+  "license": "MIT",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
   "engines": {
-    "node": ">=22.19.0"
+    "node": ">=22.19"
+  },
+  "bin": {
+    "capsa": "apps/terminal/src/bin.ts"
   },
   "scripts": {
-    "typecheck": "tsc -b --pretty false && tsc -p tests/tsconfig.json --pretty false --noEmit",
-    "build": "tsc -b --pretty false",
-    "test": "vitest run",
-    "lint": "biome check .",
-    "format": "biome check --write ."
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "node scripts/run-tests.mjs",
+    "test:e2e": "node scripts/run-tests.mjs tests/e2e",
+    "build": "node scripts/build.mjs",
+    "eval": "tsx eval/run-eval.mjs",
+    "capsa": "tsx apps/terminal/src/bin.ts"
+  },
+  "dependencies": {
+    "@earendil-works/pi-tui": "1.10.0",
+    "yaml": "^2.6.0"
   },
   "devDependencies": {
-    "@biomejs/biome": "2.6.11",
-    "@types/node": "^22.19.3",
-    "typescript": "^5.9.3",
-    "vitest": "^3.2.4"
-  },
-  "pnpm": {
-    "onlyBuiltDependencies": [
-      "better-sqlite3",
-      "esbuild"
-    ]
+    "@types/node": "^24.0.0",
+    "@xterm/headless": "^5.5.0",
+    "esbuild": "^0.25.0",
+    "tsx": "^4.23.0",
+    "typescript": "^5.9.0"
   }
 }

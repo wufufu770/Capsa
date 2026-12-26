@@ -1,0 +1,77 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npx tsc --noEmit
+
+      - name: Build single-file bundle
+        run: npm run build
+
+      - name: Test (default color environment)
+        run: env -u NO_COLOR npm test
+
+      - name: Test (NO_COLOR=1)
+        run: NO_COLOR=1 npm test
+
+      - name: Builtin skills validation
+        run: |
+          node scripts/gen-builtin-skills.mjs
+          test -f dist/builtin-skills/loop-thinking/SKILL.md
+          test -f dist/builtin-skills/pentest-reminder/SKILL.md
+          test -f dist/builtin-skills/pentest-reminder/references/coverage-web-api.md
+          grep -q "loop-thinking" dist/builtin-skills/loop-thinking/SKILL.md
+          grep -q "pentest-reminder" dist/builtin-skills/pentest-reminder/SKILL.md
+
+      - name: Published entry is TUI-only
+        run: |
+          set +e
+          node dist/capsa.js --headless status > /tmp/capsa-headless.out 2> /tmp/capsa-headless.err
+          HEADLESS_CODE=$?
+          node dist/capsa.js --line > /tmp/capsa-line.out 2> /tmp/capsa-line.err
+          LINE_CODE=$?
+          set -e
+          test "$HEADLESS_CODE" -ne 0
+          test "$LINE_CODE" -ne 0
+          grep -q "TUI" /tmp/capsa-headless.err
+          grep -q "TUI" /tmp/capsa-line.err
+
+      - name: TUI starts and loads builtin skills
+        run: |
+          TMP_HOME="$(mktemp -d)"
+          TMP_WS="$(mktemp -d)"
+          trap 'rm -rf "$TMP_HOME" "$TMP_WS"' EXIT
+          HOME="$TMP_HOME" CAPSA_HOME="$TMP_HOME/.config/capsa" NO_COLOR=1 \
+            node --import tsx --input-type=module -e '
+              import { createRuntime } from "./apps/cli/src/runtime.ts";
+              const rt = createRuntime({ workspaceRoot: process.env.TMP_WS ?? process.cwd(), env: process.env });
+              const names = rt.skills.list().map((s) => s.name + "@" + (s.source ?? ""));
+              console.log(names.join(","));
+              const loop = rt.skills.renderLoaded("loop-thinking").content;
+              const pentest = rt.skills.renderLoaded("pentest-reminder").content;
+              if (!loop.includes("loop-thinking")) process.exit(1);
+              if (!pentest.includes("pentest-reminder")) process.exit(1);
+              rt.close();
+            '
+          HOME="$TMP_HOME" CAPSA_HOME="$TMP_HOME/.config/capsa" NO_COLOR=1 \
+            node dist/capsa.js --workspace "$TMP_WS" > /tmp/capsa-tui.out
+          test -s /tmp/capsa-tui.out

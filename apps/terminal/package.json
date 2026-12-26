@@ -1,27 +1,21 @@
 {
   "name": "@capsa/terminal",
-  "version": "0.0.0-phase0",
+  "version": "2.0.1",
   "private": true,
   "type": "module",
-  "description": "Entry point for the Capsa interactive terminal workspace.",
-  "license": "UNLICENSED",
-  "exports": {
-    ".": {
-      "types": "./dist/index.d.ts",
-      "import": "./dist/index.js"
-    }
+  "description": "Capsa interactive terminal workbench: slash commands, approvals, plan mode, inline cards.",
+  "main": "./src/index.ts",
+  "bin": {
+    "capsa-tui": "./src/bin.ts"
   },
-  "main": "./dist/index.js",
-  "types": "./dist/index.d.ts",
-  "files": [
-    "dist"
-  ],
   "dependencies": {
-    "@capsa/interactive": "workspace:*",
-    "@capsa/shared-types": "workspace:*",
-    "@capsa/terminal-ui": "workspace:*"
-  },
-  "devDependencies": {
-    "@types/node": "^22.19.3"
+    "@capsa/shared-types": "*",
+    "@capsa/state-store": "*",
+    "@capsa/cli": "*",
+    "@capsa/gateway": "*",
+    "@capsa/agent-core": "*",
+    "@capsa/fork-join": "*",
+    "@capsa/interactive": "*",
+    "@capsa/terminal-ui": "*"
   }
 }

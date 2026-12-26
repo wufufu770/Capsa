@@ -1,27 +1,16 @@
 {
   "name": "@capsa/interactive",
-  "version": "0.0.0-phase0",
+  "version": "2.0.1",
   "private": true,
   "type": "module",
-  "description": "Capsa interactive boundary for instruction files, plan mode, and session commands.",
-  "license": "UNLICENSED",
+  "description": "Interactive layer: slash commands, plan mode, rewind/fork, CAPSA.md/AGENTS.md pinning, skills, hooks, model registry.",
+  "main": "./src/index.ts",
   "exports": {
-    ".": {
-      "types": "./dist/index.d.ts",
-      "import": "./dist/index.js"
-    }
+    ".": "./src/index.ts"
   },
-  "main": "./dist/index.js",
-  "types": "./dist/index.d.ts",
-  "files": [
-    "dist"
-  ],
-  "sideEffects": false,
   "dependencies": {
-    "@capsa/agent-core": "workspace:*",
-    "@capsa/gateway": "workspace:*",
-    "@capsa/shared-types": "workspace:*",
-    "@capsa/state-store": "workspace:*",
-    "yaml": "2.8.2"
+    "@capsa/shared-types": "*",
+    "@capsa/state-store": "*",
+    "yaml": "^2.6.0"
   }
 }

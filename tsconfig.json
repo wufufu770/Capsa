@@ -1,16 +1,13 @@
 {
-  "files": [],
-  "references": [
-    { "path": "packages/shared-types" },
-    { "path": "packages/state-store" },
-    { "path": "packages/security-kernel" },
-    { "path": "packages/gateway" },
-    { "path": "packages/agent-core" },
-    { "path": "packages/interactive" },
-    { "path": "packages/terminal-ui" },
-    { "path": "packages/fork-join" },
-    { "path": "packages/harness-adapters" },
-    { "path": "apps/cli" },
-    { "path": "apps/terminal" }
-  ]
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "baseUrl": "."
+  },
+  "include": [
+    "packages/*/src/**/*.ts",
+    "apps/*/src/**/*.ts",
+    "tests/**/*.ts",
+    "scripts/**/*.mjs"
+  ],
+  "exclude": ["node_modules", "dist", "eval/fixtures-s0", "eval/fixtures-bench"]
 }

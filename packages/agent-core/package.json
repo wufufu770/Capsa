@@ -1,26 +1,15 @@
 {
   "name": "@capsa/agent-core",
-  "version": "0.1.0-phase1",
+  "version": "2.0.1",
   "private": true,
   "type": "module",
-  "description": "Capsa single-agent loop, builtin tools, and checkpoint undo.",
-  "license": "UNLICENSED",
+  "main": "./src/index.ts",
   "exports": {
-    ".": {
-      "types": "./dist/index.d.ts",
-      "import": "./dist/index.js"
-    }
+    ".": "./src/index.ts"
   },
-  "main": "./dist/index.js",
-  "types": "./dist/index.d.ts",
-  "files": [
-    "dist"
-  ],
-  "sideEffects": false,
   "dependencies": {
-    "@capsa/gateway": "workspace:*",
-    "@capsa/security-kernel": "workspace:*",
-    "@capsa/shared-types": "workspace:*",
-    "@capsa/state-store": "workspace:*"
+    "@capsa/shared-types": "*",
+    "@capsa/state-store": "*",
+    "@capsa/gateway": "*"
   }
 }

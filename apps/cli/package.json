@@ -1,35 +1,30 @@
 {
   "name": "@capsa/cli",
-  "version": "0.1.0-phase1",
+  "version": "2.0.1",
   "private": true,
   "type": "module",
-  "description": "capsa command-line entry point.",
-  "license": "UNLICENSED",
-  "bin": {
-    "capsa": "./dist/bin.js"
-  },
+  "description": "Capsa CLI: headless JSON/JSONL runs, sessions, goal, model, connect, undo and inspection commands.",
+  "main": "./src/index.ts",
   "exports": {
-    ".": {
-      "types": "./dist/index.d.ts",
-      "import": "./dist/index.js"
-    }
+    ".": "./src/index.ts",
+    "./cli": "./src/cli.ts",
+    "./headless": "./src/headless.ts",
+    "./runtime": "./src/runtime.ts",
+    "./args": "./src/args.ts",
+    "./checkpoint": "./src/checkpoint.ts",
+    "./services": "./src/services/index.ts"
   },
-  "main": "./dist/index.js",
-  "types": "./dist/index.d.ts",
-  "files": [
-    "dist"
-  ],
+  "bin": {
+    "capsa": "./src/bin.ts"
+  },
   "dependencies": {
-    "@capsa/agent-core": "workspace:*",
-    "@capsa/fork-join": "workspace:*",
-    "@capsa/gateway": "workspace:*",
-    "@capsa/interactive": "workspace:*",
-    "@capsa/security-kernel": "workspace:*",
-    "@capsa/shared-types": "workspace:*",
-    "@capsa/state-store": "workspace:*",
-    "@capsa/terminal": "workspace:*"
-  },
-  "devDependencies": {
-    "@types/node": "^22.19.3"
+    "@capsa/shared-types": "*",
+    "@capsa/state-store": "*",
+    "@capsa/security-kernel": "*",
+    "@capsa/gateway": "*",
+    "@capsa/agent-core": "*",
+    "@capsa/fork-join": "*",
+    "@capsa/interactive": "*",
+    "yaml": "^2.6.0"
   }
 }

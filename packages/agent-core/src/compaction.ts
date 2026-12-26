@@ -1,151 +1,241 @@
+import { wrapWithTrust } from "./prompts.ts";
+import type { LedgerItem, ModelCompleteRequest, ModelGateway, ModelResponse, TaintedMessage } from "@capsa/shared-types";
+import { maxTaintOf } from "@capsa/shared-types";
 import {
-  type CompactionResult,
-  type CompactionTurn,
-  compactContext,
-  type ReinjectionItem,
-  stripThinkingBlocks,
-  type TaintLevel,
-  type TrustClass,
-} from "@capsa/shared-types";
+  buildStructuredCompactionRecord,
+  renderStructuredCompactionRecord,
+  renderStructuredTranscriptMessage,
+  type CompactionToolRow,
+  type StructuredCompactionRecord,
+} from "./compaction-record.ts";
 import {
-  deactivateMessage,
-  insertMessage,
-  insertProvenanceEdge,
-  listLedger,
-  listMessages,
-  nextMessageSeq,
-  type StateStore,
-  updateMessageText,
-} from "@capsa/state-store";
+  formatIntegrityFailures,
+  pendingToolCallIds,
+  verifyCompactionIntegrity,
+  type CompactionIntegrityFailure,
+  type CompactionIntegrityReport,
+} from "./compaction-integrity.ts";
 
-function asTrust(value: string): TrustClass {
-  if (value === "L0" || value === "D" || value === "L2" || value === "F" || value === "L3") {
-    return value;
-  }
-  return "L3";
+export * from "./compaction-record.ts";
+export * from "./compaction-integrity.ts";
+
+/**
+ * Native compaction (spec §6.1) - context is summarized by the model itself
+ * (routed to the `compaction` model role), never by a lossy local heuristic.
+ *
+ * Invariants:
+ *  - Constraints (D: constraint/decision) are NEVER summarized. They are
+ *    re-injected verbatim after compaction.
+ *  - Recent turns are kept whole (tail).
+ *  - Assistant reasoning blocks are stripped (they are not context).
+ *  - Open tool calls are preserved so the loop never loses a pending call.
+ *  - Taint is inherited: the summary carries the max taint of the summarized
+ *    messages (a summary of restricted data is restricted).
+ */
+export interface CompactionAnchor {
+  goal: string;
+  constraintsVersion: number;
+  ledgerVersion: number;
+  verifiedFacts?: LedgerItem[];
+  todos?: { content: string; status: string }[];
 }
 
-function asTaint(value: string): TaintLevel {
-  if (value === "none" || value === "internal" || value === "restricted") return value;
-  return "none";
+export interface CompactionInput {
+  taskId: string;
+  agentId: string;
+  messages: TaintedMessage[];
+  constraints: LedgerItem[];
+  /** Active user/main decisions (D) re-injected verbatim alongside constraints. */
+  decisions?: LedgerItem[];
+  window: number;
+  /** Keep the most recent N messages untouched (default 6). */
+  keepTail?: number;
+  /** Provider/model routing for the compaction role. */
+  providerId: string;
+  modelId: string;
+  egressClass: ModelCompleteRequest["egressClass"];
+  /** Optional focus hint for a manual `/compact <focus>`. */
+  focus?: string;
+  /** Optional read-only Task Anchor projection (tasks + ledger + todos) re-injected after compaction. */
+  anchor?: CompactionAnchor;
+  /** Optional tool-call rows (status + CAS artifact ids) used to make tool results traceable. */
+  toolRows?: CompactionToolRow[];
+  /**
+   * Test seam: transform the candidate before integrity verification, to prove
+   * that a lossy candidate is rejected. Never set by the runtime.
+   */
+  candidateTransform?: (messages: TaintedMessage[]) => TaintedMessage[];
 }
 
-function parseSources(json: string): string[] {
-  try {
-    const parsed = JSON.parse(json) as unknown;
-    return Array.isArray(parsed)
-      ? parsed.filter((item): item is string => typeof item === "string")
-      : [];
-  } catch {
-    return [];
-  }
+export interface CompactionResult {
+  messages: TaintedMessage[];
+  summary: TaintedMessage;
+  beforeTokens: number;
+  afterTokens: number;
+  reinjectedTokens: number;
+  strippedReasoning: number;
+  /** Messages that were summarized into `summary` (for provenance tracking). */
+  summarizedCount: number;
+  /** False when integrity verification rejected the candidate; `messages` is then the original history. */
+  accepted: boolean;
+  integrity: CompactionIntegrityReport;
+  /** Structured record built before compaction and embedded in the summary when accepted. */
+  record: StructuredCompactionRecord;
 }
 
-export async function applyMainCompaction(
-  store: StateStore,
-  input: { taskId: string; agentId: string; windowTokens: number; focus?: string },
-): Promise<CompactionResult & { summaryMessageId: string }> {
-  return store.immediate((db) => {
-    const messages = listMessages(db, input.taskId, input.agentId).filter(
-      (message) => message.is_active_branch !== 0,
-    );
-    const ledger = listLedger(db, input.taskId);
-    const pinned = messages.filter(
-      (message) =>
-        message.role === "system" || message.trust_class === "L0" || message.trust_class === "D",
-    );
-    const pinnedIds = new Set(pinned.map((message) => message.message_id));
-    const turns: CompactionTurn[] = messages
-      .filter((message) => !pinnedIds.has(message.message_id))
-      .map((message) => ({
-        id: message.message_id,
-        content: message.content_text ?? "",
-        finalized: true,
-        trustClass: asTrust(message.trust_class),
-        taintLevel: asTaint(message.taint_level),
-        taintSources: parseSources(message.taint_sources_json),
-      }));
-    const items: ReinjectionItem[] = [
-      ...pinned.map((message) => ({
-        id: message.message_id,
-        group: message.trust_class === "D" ? ("decision" as const) : ("l0" as const),
-        text: message.content_text ?? "",
-        trustClass: asTrust(message.trust_class),
-        kind: message.role === "system" ? "system" : "instruction",
-        taintLevel: asTaint(message.taint_level),
-        taintSources: parseSources(message.taint_sources_json),
-      })),
-      ...ledger.map((item) => ({
-        id: item.item_id,
-        group:
-          item.kind === "constraint"
-            ? ("constraint" as const)
-            : item.kind === "observation" || item.kind === "assertion"
-              ? ("fact" as const)
-              : ("decision" as const),
-        text: item.text_content,
-        trustClass: item.trust_class === "F" ? ("F" as const) : ("D" as const),
-        kind: item.kind,
-        taintLevel: asTaint(item.taint_level),
-        taintSources: parseSources(item.taint_sources_json),
-      })),
-    ];
-    const result = compactContext({
-      windowTokens: input.windowTokens,
-      items,
-      turns,
-    });
-    for (const message of pinned) {
-      const stripped = stripThinkingBlocks(message.content_text ?? "");
-      if (stripped.stripped) updateMessageText(db, message.message_id, stripped.text);
+export type { CompactionIntegrityFailure };
+
+export const COMPACTION_SYSTEM_PROMPT = `You are the context compactor of a coding agent.
+Summarize the conversation below into a compact working brief.
+Keep: the user's goal, files touched, decisions made, current state, failing tests and exact errors, open questions, and the next concrete step.
+Drop: pleasantries, repeated output, long file contents (refer to them by path and line range), and your own reasoning.
+Never invent facts. Never restate constraints - they are re-injected separately.
+Output plain text, at most 400 words.`;
+
+export class NativeCompactor {
+  constructor(
+    private readonly gateway: ModelGateway,
+    private readonly estimate: (text: string) => number,
+  ) {}
+
+  /** Split messages into the part to summarize and the tail to keep. */
+  split(messages: TaintedMessage[], keepTail: number): { head: TaintedMessage[]; tail: TaintedMessage[] } {
+    // Never split an assistant tool_call from its tool result.
+    let cut = Math.max(0, messages.length - keepTail);
+    while (cut > 0 && messages[cut]?.role === "tool") cut--;
+    // Never summarize an assistant turn whose tool calls are still pending.
+    const pending = new Set(pendingToolCallIds(messages));
+    if (pending.size > 0) {
+      for (let i = 0; i < cut; i++) {
+        const m = messages[i]!;
+        if (m.role === "assistant" && m.toolCalls?.some((c) => pending.has(c.id))) {
+          cut = i;
+          break;
+        }
+      }
     }
-    for (const turn of turns) deactivateMessage(db, turn.id);
-    const focus = input.focus?.slice(0, 200);
-    const note = [
-      focus && focus.length > 0 ? `Focus: ${focus}` : "",
-      `Compacted ${turns.length} turns. Thinking blocks removed: ${result.thinkingStripped}.`,
-      result.dropped.length > 0
-        ? `Reinjection dropped ${result.dropped.length} lower-priority items.`
-        : "",
-    ]
-      .filter((line) => line.length > 0)
-      .join("\n");
-    const now = new Date().toISOString();
-    const summaryMessageId = insertMessage(db, {
+    return { head: messages.slice(0, cut), tail: messages.slice(cut) };
+  }
+
+  async compact(input: CompactionInput): Promise<CompactionResult> {
+    const { head, tail } = this.split(input.messages, input.keepTail ?? 6);
+    const stripped = head.filter((m) => m.reasoning !== undefined).length;
+    const beforeTokens = input.messages.reduce((sum, m) => sum + this.estimate(m.content), 0);
+
+    const record = buildStructuredCompactionRecord({
       taskId: input.taskId,
       agentId: input.agentId,
-      seq: nextMessageSeq(db, input.taskId, input.agentId),
-      role: "assistant",
-      trustClass: "L3",
-      taintLevel: result.taintLevel,
-      taintSources: result.taintSources,
-      contentText: note,
-      now,
+      messages: input.messages,
+      constraints: input.constraints,
+      decisions: input.decisions ?? [],
+      ...(input.anchor ? { anchor: input.anchor } : {}),
+      ...(input.toolRows ? { toolRows: input.toolRows } : {}),
     });
-    for (const turn of turns) {
-      insertProvenanceEdge(db, {
-        taskId: input.taskId,
-        srcType: "message",
-        srcId: turn.id,
-        dstType: "message",
-        dstId: summaryMessageId,
-        relation: "summarized_into",
-        propagatedTaint: result.taintLevel,
-        now,
-      });
+    const recordText = renderStructuredCompactionRecord(record);
+
+    const transcript = head.map(renderStructuredTranscriptMessage).join("\n\n");
+
+    const response: ModelResponse = await this.gateway.complete({
+      taskId: input.taskId,
+      agentId: input.agentId,
+      role: "compaction",
+      providerId: input.providerId,
+      modelId: input.modelId,
+      egressClass: input.egressClass,
+      messages: [
+        {
+          role: "user",
+          trustClass: "L3",
+          taintLevel: maxTaintOf(head.map((m) => m.taintLevel)),
+          taintSources: [...new Set(head.flatMap((m) => m.taintSources))],
+          content: `<structured_record>
+${recordText}
+</structured_record>
+<conversation>
+${transcript}
+</conversation>`,
+        },
+      ],
+      maxTaintInContext: maxTaintOf(head.map((m) => m.taintLevel)),
+      taintSources: [...new Set(head.flatMap((m) => m.taintSources))],
+      systemPrompt: input.focus ? `${COMPACTION_SYSTEM_PROMPT}
+The user asked to focus on: ${input.focus}` : COMPACTION_SYSTEM_PROMPT,
+      tools: [],
+      maxOutputTokens: 1200,
+    });
+
+    const summaryHasUntrusted = head.some((m) => m.trustClass === "L3");
+    const summary: TaintedMessage = {
+      role: "user",
+      trustClass: summaryHasUntrusted ? "L3" : "L2",
+      taintLevel: maxTaintOf(head.map((m) => m.taintLevel)),
+      taintSources: [...new Set(head.flatMap((m) => m.taintSources))],
+      content: `<context_summary>\n${recordText}\n${response.text.trim()}\n</context_summary>`,
+    };
+
+    // Re-inject active constraints and decisions verbatim (never summarized) in D ledger_directive tags.
+    const seenIds = new Set<string>();
+    const directives = [...input.constraints, ...(input.decisions ?? [])].filter((c) => {
+      if (c.status !== "active" || (c.kind !== "constraint" && c.kind !== "decision")) return false;
+      if (seenIds.has(c.itemId)) return false;
+      seenIds.add(c.itemId);
+      return true;
+    });
+    const anchorLines: string[] = [];
+    if (input.anchor) {
+      anchorLines.push(`Task Anchor (constraints_v=${input.anchor.constraintsVersion}, ledger_v=${input.anchor.ledgerVersion})`);
+      if (input.anchor.goal) anchorLines.push(`Goal: ${input.anchor.goal}`);
     }
-    for (const item of ledger) {
-      insertProvenanceEdge(db, {
-        taskId: input.taskId,
-        srcType: "ledger_item",
-        srcId: item.item_id,
-        dstType: "message",
-        dstId: summaryMessageId,
-        relation: "summarized_into",
-        propagatedTaint: result.taintLevel,
-        now,
-      });
+    for (const c of directives) {
+      anchorLines.push(`- (${c.kind}) ${c.textContent}`);
     }
-    return { ...result, summaryMessageId };
-  });
+    if (input.anchor?.verifiedFacts && input.anchor.verifiedFacts.length > 0) {
+      for (const f of input.anchor.verifiedFacts.slice(0, 15)) {
+        const clipped = f.textContent.length > 300 ? `${f.textContent.slice(0, 297)}...` : f.textContent;
+        anchorLines.push(`- (${f.kind}) ${clipped}`);
+      }
+    }
+    if (input.anchor?.todos && input.anchor.todos.length > 0) {
+      for (const t of input.anchor.todos) {
+        anchorLines.push(`- [todo:${t.status}] ${t.content}`);
+      }
+    }
+    const directiveText = anchorLines.join("\n");
+    const anchorFactTaint = maxTaintOf((input.anchor?.verifiedFacts ?? []).map((f) => f.taintLevel));
+    const anchorFactSources = [...new Set((input.anchor?.verifiedFacts ?? []).flatMap((f) => f.taintSources))];
+    const reinjected: TaintedMessage[] = directiveText
+      ? [
+          {
+            role: "user",
+            trustClass: "D",
+            taintLevel: anchorFactTaint,
+            taintSources: anchorFactSources,
+            content: wrapWithTrust(directiveText, "D", { origin: "compaction" }),
+          },
+        ]
+      : [];
+
+    let messages = [summary, ...reinjected, ...tail.map((m) => ({ ...m, reasoning: undefined }))];
+    if (input.candidateTransform) messages = input.candidateTransform(messages);
+    const integrity = verifyCompactionIntegrity(messages, { taskId: input.taskId, record, original: input.messages });
+    if (!integrity.ok) {
+      // Reject: hand back the untouched original history.
+      return {
+        messages: [...input.messages],
+        summary,
+        beforeTokens,
+        afterTokens: beforeTokens,
+        reinjectedTokens: 0,
+        strippedReasoning: 0,
+        summarizedCount: 0,
+        accepted: false,
+        integrity,
+        record,
+      };
+    }
+    const afterTokens = messages.reduce((sum, m) => sum + this.estimate(m.content), 0);
+    const reinjectedTokens = reinjected.reduce((sum, m) => sum + this.estimate(m.content), 0);
+
+    return { messages, summary, beforeTokens, afterTokens, reinjectedTokens, strippedReasoning: stripped, summarizedCount: head.length, accepted: true, integrity, record };
+  }
 }

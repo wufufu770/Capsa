@@ -1,47 +1,195 @@
-import type { TaintMetadata } from "./taint.js";
-import type { TaskStateMachine } from "./task-state-machine.js";
-import type {
-  AgentRole,
-  ArtifactKind,
-  EgressClass,
-  ExecutionMode,
-  IdempotencyClass,
-  MessageRole,
-  Platform,
-  PolicyDecision,
-  ProvenanceNodeType,
-  ProvenanceRelation,
-  RecoveryAction,
-  SandboxLevel,
-  SecurityBadge,
-  TaintLevel,
-  TaskActor,
-  TaskStatus,
-  ToolCallStatus,
-  TrustClass,
-} from "./unions.js";
+import type { EgressClass, IdempotencyClass, TaintLevel, TrustClass } from "./trust.ts";
+import type { MessageContentPart, ModelCapabilities } from "./images.ts";
 
-export type { TaskStateMachine };
+/** A message carrying trust and taint metadata through the Model Gateway. */
+export interface TaintedMessage {
+  role: "system" | "user" | "assistant" | "tool";
+  trustClass: TrustClass;
+  taintLevel: TaintLevel;
+  taintSources: string[];
+  /** Inline text content (already redacted; never raw image base64). */
+  content: string;
+  /** Optional structured multimodal content parts (text + CAS image references). */
+  parts?: MessageContentPart[];
+  /** Optional tool call/result correlation. */
+  toolCallId?: string;
+  toolName?: string;
+  /** Structured tool calls initiated by an assistant turn (restored on resume). */
+  toolCalls?: ModelToolCall[];
+  /** Provider-side reasoning blocks (stripped on compaction). */
+  reasoning?: string;
+  /** True when a streamed assistant response was interrupted before completion. */
+  incomplete?: boolean;
+  /**
+   * Origin marker for runtime-injected user messages (e.g. "steering" for live
+   * guidance queued with Esc). Metadata only: never changes role/trust and is
+   * not sent to providers as a separate field.
+   */
+  source?: MessageSource;
+}
 
-export interface ProvenanceEdge {
-  readonly srcType: ProvenanceNodeType;
-  readonly srcId: string;
-  readonly dstType: ProvenanceNodeType;
-  readonly dstId: string;
-  readonly relation: ProvenanceRelation;
-  readonly propagatedTaint: TaintLevel;
+export type MessageSource = "steering";
+
+/** Reserved taint_sources_json entry used to persist `source` without a schema migration. */
+export const STEERING_SOURCE_TAG = "source:steering";
+
+/** One queued steering input, drained in FIFO order at a safe message boundary. */
+export interface SteeringInput {
+  text: string;
+  source: "steering";
+  /** Monotonic sequence assigned when the user queued it (ordering/diagnostics). */
+  seq?: number;
+}
+
+/** Lifecycle of one steering input as observed by the TUI. */
+export type SteeringState = "typed" | "queued" | "waiting_boundary" | "injected" | "cancelled";
+
+export interface ModelUsage {
+  inputTokens: number;
+  outputTokens: number;
+  reasoningTokens: number;
+  cachedTokens: number;
+  /** True only when the provider explicitly returned a cached_tokens / cache_read_input_tokens usage field. */
+  cachedTokensMeasured?: boolean;
+  retryTokens: number;
+  costUsd: number;
+  /** True when token counts were estimated locally rather than reported by the provider. */
+  estimated?: boolean;
+}
+
+export interface ModelToolCall {
+  id: string;
+  name: string;
+  args: Record<string, unknown>;
+}
+
+export interface ModelResponse {
+  text: string;
+  reasoning?: string;
+  toolCalls: ModelToolCall[];
+  usage: ModelUsage;
+  finishReason: "stop" | "tool_calls" | "length" | "error";
+  providerId: string;
+  modelId: string;
+  egressClass: EgressClass;
+}
+
+export interface ModelCompleteRequest {
+  taskId: string;
+  agentId: string;
+  role: "main" | "branch" | "stage_b" | "compaction";
+  providerId: string;
+  modelId: string;
+  egressClass: EgressClass;
+  messages: TaintedMessage[];
+  maxTaintInContext: TaintLevel;
+  taintSources: string[];
+  systemPrompt: string;
+  tools: ToolSpec[];
+  maxOutputTokens?: number;
+  temperature?: number;
+  seed?: number;
+  signal?: AbortSignal;
+}
+
+/** Minimal tool description handed to a model provider. */
+export interface ToolSpec {
+  name: string;
+  description: string;
+  jsonSchema: Record<string, unknown>;
+}
+
+export interface ProviderCallContext {
+  signal?: AbortSignal;
+  timeoutMs?: number;
+}
+
+export interface ProviderStreamChunk {
+  deltaText?: string;
+  deltaReasoning?: string;
+  toolCallDelta?: { index: number; id?: string; name?: string; argsText?: string };
+  usage?: Partial<ModelUsage>;
+  finishReason?: ModelResponse["finishReason"];
+  done?: boolean;
+}
+
+/** A model provider: streams completions, never bypassed (Model Gateway only). */
+export interface ModelProvider {
+  readonly id: string;
+  readonly egressClass: EgressClass;
+  complete(req: ModelCompleteRequest, ctx?: ProviderCallContext): Promise<ModelResponse>;
+  stream?(req: ModelCompleteRequest, ctx?: ProviderCallContext): AsyncIterable<ProviderStreamChunk>;
+}
+
+/** Wire protocol family used by a provider entry (custom providers pick one). */
+export type ProviderApi = "openai" | "anthropic" | "mock" | "ollama";
+
+/** A provider definition from `models.yaml` (`providers:` section). */
+export interface ProviderEntry {
+  id: string;
+  api?: ProviderApi;
+  baseUrl?: string;
+  /** Environment variable that holds the API key (e.g. `MY_PROVIDER_API_KEY`). */
+  apiKeyEnv?: string;
+  headers?: Record<string, string>;
+  timeoutMs?: number;
+  egressClass?: EgressClass;
+  /** Set false for local models that do not support native tool_calls / tool_use protocol. Default true. */
+  nativeToolProtocol?: boolean;
+}
+
+export interface ModelEntry {
+  id: string;
+  provider: string;
+  egressClass: EgressClass;
+  contextLimit: number;
+  qualityWindow?: number;
+  supportsReasoning: boolean;
+  supportsPromptCache: "none" | "automatic" | "explicit_breakpoints";
+  pricingPer1mUsd: { input: number; cachedInput: number; output: number };
+  supportsVision?: boolean;
+  /** Explicit model capability flags (textInput, imageInput, streaming, toolCalling). */
+  capabilities?: Partial<ModelCapabilities>;
+  /** Optional per-model overrides (take precedence over the provider entry). */
+  api?: ProviderApi;
+  baseUrl?: string;
+  apiKeyEnv?: string;
+  headers?: Record<string, string>;
+  timeoutMs?: number;
+  /** Set false for local models that do not support native tool_calls / tool_use protocol. Default true. */
+  nativeToolProtocol?: boolean;
+}
+
+export interface ModelRouting {
+  main: string;
+  branch: string;
+  stageB: string;
+  compaction: string;
+}
+
+export interface ModelRegistryFile {
+  models: ModelEntry[];
+  routing: ModelRouting;
+  /** User-defined providers (custom OpenAI/Anthropic-compatible endpoints). */
+  providers?: ProviderEntry[];
 }
 
 export interface ToolExecContext {
-  readonly taskId: string;
-  readonly agentId: string;
-  readonly callSeq: number;
-  readonly workspaceRoot: string;
-  readonly mode: ExecutionMode;
-  readonly signal: AbortSignal;
-  readonly taint: TaintMetadata;
-  readonly idempotencyKey: string;
+  taskId: string;
+  agentId: string;
+  callId: string;
+  callSeq: number;
+  workspaceRoot: string;
+  mode: "plan" | "exec";
+  /** Absolute paths a read-only branch is allowed to see. */
+  readSet?: string[];
+  signal: AbortSignal;
+  /** Injected by the runtime; tools never see raw secrets. */
+  emit?: (event: RuntimeEvent) => void;
 }
+
+/** Where a tool came from (drives default policy treatment). */
+export type ToolSource = "builtin" | "user" | "extension" | "mcp";
 
 export interface ToolDefinition<TArgs = Record<string, unknown>, TOut = unknown> {
   readonly name: string;
@@ -51,202 +199,217 @@ export interface ToolDefinition<TArgs = Record<string, unknown>, TOut = unknown>
   readonly requiresWriteLock: boolean;
   readonly allowedInPlanMode: boolean;
   readonly allowedInReadonlyBranch: boolean;
-  /** Required for `locally_idempotent` tools when crash recovery checks the workspace. */
+  /**
+   * Whether a running invocation can be stopped through `ctx.signal` (AbortSignal).
+   * Missing/false means the tool is not cancellable: a cancel request is reported
+   * and the tool is awaited until it returns naturally.
+   */
+  readonly cancellable?: boolean;
+  /** Origin of the tool; user/extension tools are user-authoritative, MCP is untrusted. */
+  readonly source?: ToolSource;
+  /** locally_idempotent tools must provide a local post-state check for crash recovery. */
   verifyLocalPostState?: (args: TArgs, workspaceRoot: string) => Promise<boolean>;
+  /** Optional preview of the workspace change, rendered in the inline approval card. */
+  previewDiff?: (args: TArgs, workspaceRoot: string) => Promise<string | undefined>;
   execute(ctx: ToolExecContext, args: TArgs): Promise<TOut>;
 }
 
-export interface ToolInvokeRequest {
-  readonly taskId: string;
-  readonly agentId: string;
-  readonly callSeq: number;
-  readonly toolName: string;
-  readonly args: Record<string, unknown>;
-  readonly mode: ExecutionMode;
-  readonly signal: AbortSignal;
-}
+export type PolicyDecision = "allow" | "ask" | "deny";
 
 export interface ToolCallOutcome {
-  readonly callId: string;
-  readonly status: ToolCallStatus;
-  readonly idempotencyKey: string;
-  readonly idempotencyClass: IdempotencyClass;
-  readonly taintLevel: TaintLevel;
-  readonly denyReason?: string;
-  readonly resultArtifactId?: string;
-  readonly outputText?: string;
+  callId: string;
+  status: "completed" | "failed" | "denied";
+  decision: PolicyDecision;
+  output?: unknown;
+  outputText?: string;
+  artifactId?: string;
+  denyReason?: string;
+  durationMs: number;
+  taintLevel: TaintLevel;
+  /** True when the result was replayed from a previous identical call. */
+  replayed?: boolean;
 }
 
 export interface PendingRecoveryPlan {
-  readonly callId: string;
-  readonly idempotencyKey: string;
-  readonly idempotencyClass: IdempotencyClass;
-  readonly action: RecoveryAction;
-  readonly requiresHuman: boolean;
+  callId: string;
+  toolName: string;
+  idempotencyClass: IdempotencyClass;
+  action: "retry" | "verify_local" | "retry_with_key" | "manual_verify";
+  args: Record<string, unknown>;
+}
+
+export interface ToolInvokeRequest {
+  taskId: string;
+  agentId: string;
+  callSeq: number;
+  toolName: string;
+  args: Record<string, unknown>;
+  mode: "plan" | "exec";
+  signal: AbortSignal;
 }
 
 export interface ToolGateway {
   invoke(req: ToolInvokeRequest): Promise<ToolCallOutcome>;
-  /** `capsa resume` classifies each `pending_exec` row with the four-class contract. */
+  /** `capsa resume` uses the four idempotency classes to recover pending_exec rows. */
   recoverPendingExecutions(taskId: string): Promise<PendingRecoveryPlan[]>;
 }
 
-export interface TaintedMessage {
-  readonly messageId: string;
-  readonly role: MessageRole;
-  readonly trustClass: TrustClass;
-  readonly contentText: string | null;
-  readonly taintLevel: TaintLevel;
-  readonly taintSources: readonly string[];
-  readonly contentArtifactId?: string;
-  /**
-   * Ledger or channel kind supplied by the runtime.
-   * It cannot raise `trustClass`. Missing kinds stay data or memos.
-   */
-  readonly channelKind?: string;
-}
-
-export interface ModelUsage {
-  readonly inputTokens: number;
-  readonly outputTokens: number;
-  readonly reasoningTokens: number;
-  readonly cachedTokens: number;
-  readonly retryTokens: number;
-  readonly costUsd: number;
-}
-
-export interface ModelCompletionRequest {
-  readonly taskId: string;
-  readonly agentId: string;
-  readonly role: AgentRole;
-  readonly providerId: string;
-  readonly modelId: string;
-  readonly egressClass: EgressClass;
-  readonly messages: readonly TaintedMessage[];
-  readonly maxTaintInContext: TaintLevel;
-  readonly taintSources: readonly string[];
-  readonly signal: AbortSignal;
-}
-
-export interface ModelToolCall {
-  readonly id: string;
-  readonly name: string;
-  readonly arguments: Record<string, unknown>;
-}
-
-export interface ModelResponse {
-  readonly message: TaintedMessage;
-  readonly usage: ModelUsage;
-  readonly toolCalls?: readonly ModelToolCall[];
-  readonly stopReason?: "end_turn" | "tool_use" | "length" | "interrupted";
-}
-
 export interface ModelGateway {
-  /**
-   * Throws `TaintBlockedError` when `maxTaintInContext` is above the egress ceiling.
-   * Phase 0 provides the check. It does not call a provider.
-   */
-  complete(req: ModelCompletionRequest): Promise<ModelResponse>;
+  complete(req: ModelCompleteRequest): Promise<ModelResponse>;
+  stream?(req: ModelCompleteRequest): AsyncIterable<ProviderStreamChunk>;
 }
 
 export interface SandboxCapabilities {
-  readonly level: SandboxLevel;
-  readonly badge: SecurityBadge;
-  readonly platform: Platform;
-  readonly missing: string[];
+  level: "strong" | "limited" | "degraded" | "none";
+  badge: "Native Secure" | "External Isolated" | "Limited";
+  platform: "linux" | "macos" | "windows";
+  missing: string[];
 }
 
 export interface SandboxSpec {
-  readonly taskId: string;
-  readonly agentId: string;
-  readonly workspaceRoot: string;
-  readonly mode: ExecutionMode;
-  readonly readOnly: boolean;
-  readonly maxOutputBytes: number;
-  /** Default deny. `allow` shares the host network namespace. */
-  readonly network?: "deny" | "allow";
-  /** Paths hidden from the mount when the provider is not local. */
-  readonly restrictedPaths?: readonly string[];
+  workspaceRoot: string;
+  /** Read-only mounts (subset snapshot / read_set). */
+  readOnlyPaths: string[];
+  /** Denied paths (restricted_paths) merged into the mount blacklist when not local. */
+  denyPaths: string[];
+  /** Network allowlist; empty means no network. */
+  networkAllow: string[];
+  /** Write-enabled paths (empty for read-only branch / plan mode). */
+  writePaths: string[];
+  maxOutputBytes: number;
+  timeoutMs: number;
+  memoryLimitMb?: number;
+  pidsLimit?: number;
+  env: Record<string, string>;
+  /** When true the sandbox must be strictly read-only (plan mode). */
+  readOnly: boolean;
 }
 
 export interface SandboxHandle {
-  readonly handleId: string;
-  readonly level: SandboxLevel;
-  readonly badge: SecurityBadge;
+  id: string;
+  level: SandboxCapabilities["level"];
+  spec: SandboxSpec;
 }
 
 export interface ExecRequest {
-  readonly argv: readonly string[];
-  readonly cwd: string;
-  readonly timeoutMs: number;
-  readonly maxOutputBytes: number;
-  readonly stdin?: Uint8Array;
-  readonly env?: Readonly<Record<string, string>>;
-  readonly signal?: AbortSignal;
+  argv: string[];
+  cwd: string;
+  stdin?: string;
+  timeoutMs?: number;
+  maxOutputBytes?: number;
+  /** Abort the child process (user cancel / run timeout). */
+  signal?: AbortSignal;
 }
 
 export interface ExecResult {
-  readonly exitCode: number | null;
-  readonly stdout: Uint8Array;
-  readonly stderr: Uint8Array;
-  readonly truncated: boolean;
-  readonly timedOut: boolean;
+  exitCode: number | null;
+  signal: string | null;
+  stdout: string;
+  stderr: string;
+  truncated: boolean;
+  timedOut: boolean;
+  durationMs: number;
+  /** True when the request's AbortSignal fired and the process tree was killed. */
+  aborted?: boolean;
 }
 
 export interface QuoteVerifyItem {
-  readonly path: string;
-  readonly startLine: number;
-  readonly endLine: number;
-  readonly quote?: string;
+  path: string;
+  startLine: number;
+  endLine: number;
+  quote?: string;
 }
 
-export interface QuoteVerifyRequest {
-  readonly snapshotId: string;
-  readonly items: readonly QuoteVerifyItem[];
-}
-
-export type QuoteVerifyStatus = "matched" | "refuted" | "unverifiable" | "invalid_ref";
+export type QuoteVerifyStatus = "verified" | "refuted" | "unverifiable" | "needs_reverify";
 
 export interface QuoteVerifyResult {
-  readonly path: string;
-  readonly startLine: number;
-  readonly endLine: number;
-  readonly status: QuoteVerifyStatus;
-  /**
-   * Exact snapshot bytes for a matched range.
-   * Omitted for refuted, invalid, and redacted rows so a miss is not a 1-bit oracle.
-   */
-  readonly linesText?: string;
+  path: string;
+  startLine: number;
+  endLine: number;
+  status: QuoteVerifyStatus;
+  reason?: string;
+  rangeSha256?: string;
+  matchedLines?: string[];
 }
 
 export interface SandboxBackend {
   capabilities(): Promise<SandboxCapabilities>;
   prepare(spec: SandboxSpec): Promise<SandboxHandle>;
   execute(handle: SandboxHandle, request: ExecRequest): Promise<ExecResult>;
-  verifyFullLineQuote(req: QuoteVerifyRequest): Promise<QuoteVerifyResult[]>;
+  verifyFullLineQuote(req: { snapshotId: string; items: QuoteVerifyItem[] }): Promise<QuoteVerifyResult[]>;
   terminate(handle: SandboxHandle): Promise<void>;
   cleanup(handle: SandboxHandle): Promise<void>;
 }
 
-export interface TaskTransition {
-  readonly from: TaskStatus;
-  readonly to: TaskStatus;
-  readonly actor: TaskActor;
-  readonly reason: string;
-}
-
-export interface ArtifactRecord {
-  readonly artifactId: string;
+export interface TaskStateMachine {
   readonly taskId: string;
-  readonly kind: ArtifactKind;
-  readonly sha256: string;
-  readonly byteSize: number;
-  readonly trustClass: TrustClass;
-  readonly taintLevel: TaintLevel;
-  readonly taintSources: readonly string[];
+  readonly status: import("./trust.ts").TaskStatus;
+  transition(next: import("./trust.ts").TaskStatus, reason: string, actor: "runtime" | "user" | "policy"): Promise<void>;
 }
 
-export interface PolicyVerdict {
-  readonly decision: PolicyDecision;
-  readonly reason: string;
+// ---------------------------------------------------------------------------
+// Runtime event stream (drives the terminal workbench; Control Plane events)
+// ---------------------------------------------------------------------------
+
+export interface ContextBreakdown {
+  systemPrompt: number;
+  toolSchemas: number;
+  skillIndex: number;
+  ledger: number;
+  messages: number;
+  images?: number;
+  extra: number;
+  total: number;
+  /** True when image token counts in this breakdown are conservative estimates. */
+  estimated?: boolean;
 }
+
+export type RuntimeEvent =
+  | { type: "task_status"; taskId: string; status: import("./trust.ts").TaskStatus; reason?: string }
+  | { type: "message_start"; agentId: string; role: "assistant" }
+  | { type: "text_delta"; agentId: string; text: string }
+  | { type: "thinking_start"; agentId: string }
+  | { type: "thinking_delta"; agentId: string; text: string }
+  | { type: "thinking_end"; agentId: string; durationMs: number; tokens: number }
+  | { type: "tool_start"; agentId: string; callId: string; toolName: string; args: Record<string, unknown> }
+  | { type: "tool_end"; agentId: string; callId: string; toolName: string; ok: boolean; durationMs: number; summary: string; outcomeStatus?: "completed" | "failed" | "cancelled" | "denied" | "skipped" }
+  | { type: "approval_request"; request: ApprovalRequest }
+  | { type: "approval_resolved"; requestId: string; decision: ApprovalDecision }
+  | { type: "usage"; agentId: string; usage: ModelUsage }
+  | { type: "headroom"; agentId: string; used: number; window: number; band: "green" | "yellow" | "orange" | "red"; breakdown?: ContextBreakdown }
+  | { type: "compaction"; agentId: string; beforeTokens: number; afterTokens: number; reinjectedTokens: number; status?: "committed" | "rejected"; reason?: string }
+  | { type: "handoff"; branchId: string; handoffId: string; verdict: import("./trust.ts").HandoffVerdict; accepted: number; pending: number }
+  | { type: "branch_status"; branchId: string; status: string; tokens?: number; objective?: string }
+  | { type: "notice"; level: "info" | "warn" | "error"; text: string }
+  | { type: "turn_end"; agentId: string; finishReason: string }
+  | { type: "task_end"; taskId: string; status: import("./trust.ts").TaskStatus; exitCode: number };
+
+export interface ApprovalRequest {
+  requestId: string;
+  taskId: string;
+  agentId: string;
+  toolName: string;
+  args: Record<string, unknown>;
+  policyReason: string;
+  diff?: string;
+  scopePattern: string;
+  /** Human-readable summary of the target (displayed in approval UI while scopePattern binds full args). */
+  scopeSummary?: string;
+  /** Dangerous operations hide "allow 30m". */
+  allowTtl: boolean;
+  taintLevel: TaintLevel;
+  createdAt: string;
+}
+
+export interface ApprovalDecision {
+  requestId: string;
+  decision: "allow_once" | "allow_ttl" | "deny" | "deny_with_reason";
+  reason?: string;
+  ttlMs?: number;
+}
+
+/** Headless CLI exit codes (spec §9.4). */
+export const EXIT_OK = 0;
+export const EXIT_POLICY_BLOCKED = 2;
+export const EXIT_BUDGET_EXHAUSTED = 3;
+export const EXIT_TIMEOUT = 4;
